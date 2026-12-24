@@ -1,57 +1,94 @@
-import { useState } from 'react';
-import { DIFFICULTY_META, DIFFICULTY_ORDER, type DifficultyTier } from '../engine';
-import type { ActiveGame, StatsMap } from '../types/game';
-import { formatTimerClock, formatTimerCompact } from '../utils/formatTime';
-import {
-  AcademyIcon,
-  CalendarIcon,
-  ChartIcon,
-  CheckIcon,
-  CloseIcon,
-  ImportIcon,
-  PaletteIcon,
-} from './Icons';
+import { useEffect, useState } from 'react';
 import { ACADEMY_LESSONS } from '../academy/lessons';
+import {
+  DIFFICULTY_META,
+  DIFFICULTY_ORDER,
+  getDailyTierForDate,
+  type DifficultyTier,
+} from '../engine';
+import type { ActiveGame, StatsMap } from '../types/game';
+import { formatTimerClock } from '../utils/formatTime';
+import { CheckIcon, CloseIcon, GearIcon } from './Icons';
 
 interface HomeViewProps {
-  activeGame: ActiveGame | null;
+  savedMainGame: ActiveGame | null;
+  savedDailyGame: ActiveGame | null;
+  lastDifficulty: DifficultyTier | null;
   stats: StatsMap;
   todayStr: string;
   dailyCompleted: string[];
   masteredLessonsCount: number;
   generatingTier: DifficultyTier | 'daily' | null;
-  onResumeGame: () => void;
+  onResumeMainGame: () => void;
   onStartDifficulty: (tier: DifficultyTier) => void;
   onStartDaily: () => void;
   onImportPuzzle: (raw: string) => { ok: true } | { ok: false; error: string };
   onOpenAcademy: () => void;
   onOpenSettings: () => void;
+  onModalStateChange: (open: boolean) => void;
 }
 
 export function HomeView({
-  activeGame,
+  savedMainGame,
+  savedDailyGame,
+  lastDifficulty,
   stats,
   todayStr,
   dailyCompleted,
   masteredLessonsCount,
   generatingTier,
-  onResumeGame,
+  onResumeMainGame,
   onStartDifficulty,
   onStartDaily,
   onImportPuzzle,
   onOpenAcademy,
   onOpenSettings,
+  onModalStateChange,
 }: HomeViewProps) {
   const [showStats, setShowStats] = useState(false);
   const [showImport, setShowImport] = useState(false);
+  const [pendingReplaceTier, setPendingReplaceTier] = useState<DifficultyTier | null>(null);
   const [importText, setImportText] = useState('');
   const [importError, setImportError] = useState<string | null>(null);
 
-  const isDailyDone = dailyCompleted.includes(todayStr);
+  const anyModalOpen = showStats || showImport || pendingReplaceTier !== null;
 
-  const progressCount = activeGame
-    ? activeGame.values.filter((v) => v !== 0).length
-    : 0;
+  useEffect(() => {
+    onModalStateChange(anyModalOpen);
+  }, [anyModalOpen, onModalStateChange]);
+
+  useEffect(() => {
+    if (!anyModalOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setShowStats(false);
+        setShowImport(false);
+        setPendingReplaceTier(null);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [anyModalOpen]);
+
+  const isDailyDone = dailyCompleted.includes(todayStr);
+  const dailyInProgress = Boolean(
+    savedDailyGame && savedDailyGame.id === `daily-${todayStr}` && !savedDailyGame.completed
+  );
+  const todayTier = getDailyTierForDate(todayStr);
+
+  const hasMainProgress = Boolean(
+    savedMainGame &&
+      !savedMainGame.completed &&
+      (savedMainGame.elapsedSeconds > 10 || savedMainGame.undoStack.length > 0)
+  );
+
+  const handleDifficultyClick = (tier: DifficultyTier) => {
+    if (hasMainProgress) {
+      setPendingReplaceTier(tier);
+    } else {
+      onStartDifficulty(tier);
+    }
+  };
 
   const handleImportSubmit = () => {
     const res = onImportPuzzle(importText.trim());
@@ -67,184 +104,182 @@ export function HomeView({
   return (
     <div className="home-view">
       <header className="home-header">
-        <div className="brand-lockup">
-          <div className="brand-mark" aria-hidden="true">
-            <span />
-            <span />
-            <span />
-            <span />
-          </div>
-          <div>
-            <h1 className="brand-title">Slate Sudoku</h1>
-            <p className="brand-sub">Logic-graded • Zero ads • Offline PWA</p>
-          </div>
-        </div>
-
-        <div className="home-header-actions">
-          <button
-            type="button"
-            className="header-icon-btn"
-            onClick={onOpenAcademy}
-            aria-label="Technique Academy"
-          >
-            <AcademyIcon className="icon-md" />
-          </button>
-          <button
-            type="button"
-            className="header-icon-btn"
-            onClick={() => setShowStats(true)}
-            aria-label="Statistics"
-          >
-            <ChartIcon className="icon-md" />
-          </button>
-          <button
-            type="button"
-            className="header-icon-btn"
-            onClick={() => {
-              setImportError(null);
-              setShowImport(true);
-            }}
-            aria-label="Import puzzle"
-          >
-            <ImportIcon className="icon-md" />
-          </button>
-          <button
-            type="button"
-            className="header-icon-btn"
-            onClick={onOpenSettings}
-            aria-label="Theme and display settings"
-          >
-            <PaletteIcon className="icon-md" />
-          </button>
-        </div>
+        <h1 className="brand-title">Slate Sudoku</h1>
+        <button
+          type="button"
+          className="header-icon-btn"
+          onClick={onOpenSettings}
+          aria-label="Settings"
+        >
+          <GearIcon className="icon-md" />
+        </button>
       </header>
 
       <main className="home-scroll">
-        {activeGame && !activeGame.completed && (
+        {savedMainGame && !savedMainGame.completed && (
           <button
             type="button"
             className="continue-card"
-            onClick={onResumeGame}
+            onClick={onResumeMainGame}
           >
             <div className="continue-card__left">
-              <span className="continue-eyebrow">Continue Game</span>
+              <span className="continue-eyebrow">Continue</span>
               <span className="continue-title">
-                {DIFFICULTY_META[activeGame.tier].label}
-                {activeGame.source === 'daily' ? ' • Daily' : ''}
-              </span>
-              <span className="continue-meta">
-                {progressCount}/81 filled • {formatTimerCompact(activeGame.elapsedSeconds)}
+                {DIFFICULTY_META[savedMainGame.tier].label}
               </span>
             </div>
-            <span className="continue-cta">Resume →</span>
+            <div className="continue-card__right">
+              <span className="continue-time">
+                {formatTimerClock(savedMainGame.elapsedSeconds)}
+              </span>
+              <span className="continue-cta">→</span>
+            </div>
           </button>
         )}
 
-        <button
-          type="button"
-          className="daily-card"
-          onClick={onStartDaily}
-          disabled={generatingTier !== null}
-        >
-          <div className="daily-card__icon">
-            {isDailyDone ? <CheckIcon className="icon-md" /> : <CalendarIcon className="icon-md" />}
-          </div>
-          <div className="daily-card__copy">
-            <span className="daily-card__title">
-              Daily Challenge {isDailyDone ? '• Solved' : ''}
-            </span>
-            <span className="daily-card__sub">
-              {todayStr} • Extreme / Diabolical (Inhuman on Sundays)
-            </span>
-          </div>
-          <span className="daily-card__go">
-            {generatingTier === 'daily' ? '…' : 'Play'}
-          </span>
-        </button>
+        <div className="home-section-label">New game</div>
 
-        <button
-          type="button"
-          className="daily-card academy-entry-card"
-          onClick={onOpenAcademy}
-        >
-          <div className="daily-card__icon">
-            <AcademyIcon className="icon-md" />
-          </div>
-          <div className="daily-card__copy">
-            <span className="daily-card__title">
-              Technique Academy • {masteredLessonsCount}/{ACADEMY_LESSONS.length}
-            </span>
-            <span className="daily-card__sub">
-              Interactive proofs &amp; drills: X-Wing, XY-Wing, Coloring, Chains &amp; more
-            </span>
-          </div>
-          <span className="daily-card__go">Learn</span>
-        </button>
-
-        <div className="tier-list-header">
-          <span>Select Difficulty</span>
-          <span className="tier-list-hint">Graded by human techniques</span>
-        </div>
-
-        <div className="tier-list">
+        <div className="difficulty-list" role="list">
           {DIFFICULTY_ORDER.map((tierId) => {
             const meta = DIFFICULTY_META[tierId];
-            const tierStat = stats[tierId];
             const isLoading = generatingTier === tierId;
-            const isUpper = tierId === 'diabolical' || tierId === 'inhuman';
+            const isRecent = lastDifficulty === tierId;
 
             return (
               <button
                 key={tierId}
                 type="button"
-                className={`tier-card ${isUpper ? 'tier-card--upper' : ''}`}
+                className={`difficulty-row ${isRecent ? 'difficulty-row--recent' : ''}`}
                 disabled={generatingTier !== null}
-                onClick={() => onStartDifficulty(tierId)}
+                onClick={() => handleDifficultyClick(tierId)}
               >
-                <div className="tier-card__main">
-                  <div className="tier-card__top">
-                    <span className="tier-card__name">{meta.label}</span>
-                    <span className="tier-card__se">{meta.seRange}</span>
-                  </div>
-                  <div className="tier-card__tagline">{meta.tagline}</div>
-                </div>
-                <div className="tier-card__right">
-                  {isLoading ? (
-                    <span className="tier-spinner" />
-                  ) : (
-                    <>
-                      <div className="tier-pips" aria-hidden="true">
-                        {Array.from({ length: 7 }, (_, i) => (
-                          <span
-                            key={i}
-                            className={`tier-pip ${i < meta.accentLevel ? 'tier-pip--on' : ''}`}
-                          />
-                        ))}
-                      </div>
-                      {tierStat.won > 0 && (
-                        <span className="tier-stat-mini">
-                          {tierStat.won} solved
-                          {tierStat.bestSeconds !== null
-                            ? ` • ${formatTimerCompact(tierStat.bestSeconds)}`
-                            : ''}
-                        </span>
-                      )}
-                    </>
-                  )}
-                </div>
+                <span className="difficulty-row__name">{meta.label}</span>
+                {isLoading ? (
+                  <span className="tier-spinner" />
+                ) : (
+                  <span className="difficulty-row__chevron">›</span>
+                )}
               </button>
             );
           })}
         </div>
+
+        <div className="home-divider" />
+
+        <div className="home-secondary-list">
+          <button
+            type="button"
+            className="home-action-row"
+            onClick={onStartDaily}
+            disabled={generatingTier !== null}
+          >
+            <span className="home-action-row__title">Today’s puzzle</span>
+            <span className="home-action-row__right">
+              {generatingTier === 'daily' ? (
+                <span className="tier-spinner" />
+              ) : isDailyDone ? (
+                <span className="home-done-tag">
+                  <CheckIcon className="icon-xs" /> Solved
+                </span>
+              ) : (
+                <>
+                  <span className="home-action-row__meta">
+                    {dailyInProgress ? 'Resume' : DIFFICULTY_META[todayTier].label}
+                  </span>
+                  <span className="difficulty-row__chevron">›</span>
+                </>
+              )}
+            </span>
+          </button>
+
+          <button type="button" className="home-action-row" onClick={onOpenAcademy}>
+            <span className="home-action-row__title">Learn techniques</span>
+            <span className="home-action-row__right">
+              <span className="home-action-row__meta">
+                {masteredLessonsCount}/{ACADEMY_LESSONS.length}
+              </span>
+              <span className="difficulty-row__chevron">›</span>
+            </span>
+          </button>
+        </div>
+
+        <div className="home-footer-links">
+          <button type="button" className="text-link-btn" onClick={() => setShowStats(true)}>
+            Statistics
+          </button>
+          <span className="footer-dot" aria-hidden="true">·</span>
+          <button
+            type="button"
+            className="text-link-btn"
+            onClick={() => {
+              setImportError(null);
+              setShowImport(true);
+            }}
+          >
+            Import
+          </button>
+        </div>
       </main>
 
-      {/* Stats Modal */}
+      {/* Replace Unfinished Game Confirmation */}
+      {pendingReplaceTier && (
+        <div
+          className="sheet-backdrop sheet-backdrop--center"
+          onClick={() => setPendingReplaceTier(null)}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Start new game"
+        >
+          <div className="confirm-card" onClick={(e) => e.stopPropagation()}>
+            <h2 className="confirm-title">Replace current game?</h2>
+            <p className="confirm-body">
+              You have an unfinished{' '}
+              <strong>{DIFFICULTY_META[savedMainGame!.tier].label}</strong> puzzle (
+              {formatTimerClock(savedMainGame!.elapsedSeconds)}). Starting{' '}
+              <strong>{DIFFICULTY_META[pendingReplaceTier].label}</strong> will replace it.
+            </p>
+            <div className="win-actions">
+              <button
+                type="button"
+                className="primary-btn"
+                onClick={() => {
+                  const t = pendingReplaceTier;
+                  setPendingReplaceTier(null);
+                  onStartDifficulty(t);
+                }}
+              >
+                Start {DIFFICULTY_META[pendingReplaceTier].label}
+              </button>
+              <button
+                type="button"
+                className="ghost-btn"
+                onClick={() => setPendingReplaceTier(null)}
+              >
+                Keep current game
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Statistics & Difficulty Guide Modal */}
       {showStats && (
-        <div className="sheet-backdrop" onClick={() => setShowStats(false)} role="dialog" aria-modal="true" aria-label="Statistics">
+        <div
+          className="sheet-backdrop"
+          onClick={() => setShowStats(false)}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Statistics"
+        >
           <div className="sheet-panel" onClick={(e) => e.stopPropagation()}>
             <div className="sheet-header">
               <h2 className="sheet-title">Statistics</h2>
-              <button type="button" className="icon-close-btn" onClick={() => setShowStats(false)} aria-label="Close">
+              <button
+                type="button"
+                className="icon-close-btn"
+                onClick={() => setShowStats(false)}
+                aria-label="Close"
+              >
                 <CloseIcon className="icon-sm" />
               </button>
             </div>
@@ -260,13 +295,20 @@ export function HomeView({
                   const s = stats[t];
                   const avg = s.won > 0 ? Math.round(s.totalSeconds / s.won) : null;
                   return (
-                    <div key={t} className="stats-row">
-                      <span className="stats-tier">{DIFFICULTY_META[t].label}</span>
-                      <span>
-                        {s.won}/{s.played}
-                      </span>
-                      <span>{s.bestSeconds !== null ? formatTimerClock(s.bestSeconds) : '—'}</span>
-                      <span>{avg !== null ? formatTimerClock(avg) : '—'}</span>
+                    <div key={t} className="stats-row-group">
+                      <div className="stats-row">
+                        <span className="stats-tier">{DIFFICULTY_META[t].label}</span>
+                        <span>
+                          {s.won}/{s.played}
+                        </span>
+                        <span>
+                          {s.bestSeconds !== null ? formatTimerClock(s.bestSeconds) : '—'}
+                        </span>
+                        <span>{avg !== null ? formatTimerClock(avg) : '—'}</span>
+                      </div>
+                      <div className="stats-tier-desc">
+                        {DIFFICULTY_META[t].tagline} ({DIFFICULTY_META[t].seRange})
+                      </div>
                     </div>
                   );
                 })}
@@ -276,19 +318,31 @@ export function HomeView({
         </div>
       )}
 
-      {/* Import Puzzle Modal */}
+      {/* Import 81-Char Puzzle Modal */}
       {showImport && (
-        <div className="sheet-backdrop" onClick={() => setShowImport(false)} role="dialog" aria-modal="true" aria-label="Import Sudoku puzzle">
+        <div
+          className="sheet-backdrop"
+          onClick={() => setShowImport(false)}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Import Sudoku puzzle"
+        >
           <div className="sheet-panel" onClick={(e) => e.stopPropagation()}>
             <div className="sheet-header">
-              <h2 className="sheet-title">Import 81-Char Sudoku</h2>
-              <button type="button" className="icon-close-btn" onClick={() => setShowImport(false)} aria-label="Close">
+              <h2 className="sheet-title">Import Sudoku</h2>
+              <button
+                type="button"
+                className="icon-close-btn"
+                onClick={() => setShowImport(false)}
+                aria-label="Close"
+              >
                 <CloseIcon className="icon-sm" />
               </button>
             </div>
             <div className="sheet-body">
               <p className="section-hint">
-                Paste any 81-character Sudoku string (use <code>0</code> or <code>.</code> for blank cells). Slate Sudoku will verify uniqueness and grade its exact logical difficulty.
+                Paste an 81-character puzzle using <code>0</code> or <code>.</code> for empty
+                squares. Your current saved game stays untouched.
               </p>
               <textarea
                 className="import-textarea"
@@ -307,7 +361,7 @@ export function HomeView({
                 onClick={handleImportSubmit}
                 disabled={importText.trim().length < 81}
               >
-                Validate, Grade &amp; Play
+                Grade &amp; Play
               </button>
             </div>
           </div>

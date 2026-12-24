@@ -1,5 +1,6 @@
+import { useEffect } from 'react';
 import { THEME_LIST } from '../themes';
-import type { EliminationDepth, EliminationScope, GameSettings } from '../types/game';
+import type { EliminationContrast, EliminationScope, GameSettings } from '../types/game';
 import { CheckIcon, CloseIcon } from './Icons';
 
 interface ThemeDisplaySheetProps {
@@ -10,15 +11,21 @@ interface ThemeDisplaySheetProps {
 }
 
 const SCOPE_OPTIONS: Array<{ id: EliminationScope; label: string }> = [
-  { id: 'row-col', label: 'Rows & Cols' },
-  { id: 'row-col-box', label: '+ 3×3 Boxes' },
   { id: 'off', label: 'Off' },
+  { id: 'row-col', label: 'Lines' },
+  { id: 'row-col-box', label: 'Lines + boxes' },
 ];
 
-const DEPTH_OPTIONS: Array<{ id: EliminationDepth; label: string }> = [
-  { id: 'subtle', label: 'Subtle' },
-  { id: 'medium', label: 'Medium' },
-  { id: 'deep', label: 'Deep' },
+const CONTRAST_OPTIONS: Array<{ id: EliminationContrast; label: string }> = [
+  { id: 'normal', label: 'Normal' },
+  { id: 'strong', label: 'Strong' },
+];
+
+// Tiny 4x4 preview board (with a placed "4" at (0,0) and (2,2)) so players immediately see shading contrast!
+const PREVIEW_CELLS = [
+  { r: 0, c: 0, v: 4 }, { r: 0, c: 1, v: 0 }, { r: 0, c: 2, v: 0 }, { r: 0, c: 3, v: 0 },
+  { r: 1, c: 0, v: 0 }, { r: 1, c: 1, v: 0 }, { r: 1, c: 2, v: 0 }, { r: 1, c: 3, v: 0 },
+  { r: 2, c: 0, v: 0 }, { r: 2, c: 1, v: 0 }, { r: 2, c: 2, v: 4 }, { r: 2, c: 3, v: 0 },
 ];
 
 export function ThemeDisplaySheet({
@@ -27,22 +34,43 @@ export function ThemeDisplaySheet({
   onUpdate,
   onClose,
 }: ThemeDisplaySheetProps) {
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose, open]);
+
   if (!open) return null;
 
   return (
-    <div className="sheet-backdrop" onClick={onClose} role="dialog" aria-modal="true" aria-label="Appearance and display settings">
+    <div
+      className="sheet-backdrop"
+      onClick={onClose}
+      role="dialog"
+      aria-modal="true"
+      aria-label="Settings"
+    >
       <div className="sheet-panel" onClick={(e) => e.stopPropagation()}>
         <div className="sheet-header">
-          <h2 className="sheet-title">Appearance &amp; Assist</h2>
-          <button type="button" className="icon-close-btn" onClick={onClose} aria-label="Close settings">
+          <h2 className="sheet-title">Settings</h2>
+          <button
+            type="button"
+            className="icon-close-btn"
+            onClick={onClose}
+            aria-label="Close settings"
+          >
             <CloseIcon className="icon-sm" />
           </button>
         </div>
 
         <div className="sheet-body">
-          {/* Themes */}
+          {/* Group 1: Appearance */}
           <section className="sheet-section">
-            <div className="section-label">Theme</div>
+            <div className="section-label">Appearance</div>
+
             <div className="theme-grid">
               {THEME_LIST.map((t) => {
                 const active = settings.themeId === t.id;
@@ -71,14 +99,31 @@ export function ThemeDisplaySheet({
                 );
               })}
             </div>
-          </section>
 
-          {/* Elimination Shading (Signature feature) */}
-          <section className="sheet-section">
-            <div className="section-label">Elimination Shading</div>
-            <p className="section-hint">
-              Darkens rows &amp; columns blocked by the highlighted number so open spots stand out.
-            </p>
+            <div className="shading-preview-card" data-elim-contrast={settings.eliminationContrast}>
+              <div className="shading-preview-copy">
+                <div className="toggle-label">Shade blocked cells</div>
+                <div className="toggle-desc">Darkens impossible spots when highlighting a number.</div>
+              </div>
+              <div className="mini-preview-grid" aria-hidden="true">
+                {PREVIEW_CELLS.map((cell, i) => {
+                  const inLine = cell.r === 0 || cell.c === 0 || cell.r === 2 || cell.c === 2;
+                  const inBox = cell.r < 2 && cell.c < 2;
+                  let cls = 'mini-cell';
+                  if (settings.eliminationScope !== 'off') {
+                    if (inLine) cls += ' cell--elim-line';
+                    else if (settings.eliminationScope === 'row-col-box' && inBox) cls += ' cell--elim-box';
+                    else if (cell.v === 0) cls += ' cell--elim-open';
+                  }
+                  return (
+                    <span key={i} className={cls}>
+                      {cell.v ? <span className="mini-cell-digit">{cell.v}</span> : null}
+                    </span>
+                  );
+                })}
+              </div>
+            </div>
+
             <div className="segmented-control">
               {SCOPE_OPTIONS.map((opt) => (
                 <button
@@ -93,66 +138,54 @@ export function ThemeDisplaySheet({
             </div>
 
             {settings.eliminationScope !== 'off' && (
-              <div className="segmented-control segmented-control--sub">
-                {DEPTH_OPTIONS.map((opt) => (
+              <div className="segmented-control segmented-control--two">
+                {CONTRAST_OPTIONS.map((opt) => (
                   <button
                     key={opt.id}
                     type="button"
-                    className={`seg-btn ${settings.eliminationDepth === opt.id ? 'seg-btn--active' : ''}`}
-                    onClick={() => onUpdate({ eliminationDepth: opt.id })}
+                    className={`seg-btn ${settings.eliminationContrast === opt.id ? 'seg-btn--active' : ''}`}
+                    onClick={() => onUpdate({ eliminationContrast: opt.id })}
                   >
-                    {opt.label}
+                    {opt.label} contrast
                   </button>
                 ))}
               </div>
             )}
           </section>
 
-          {/* Gameplay helpers */}
+          {/* Group 2: Playing */}
           <section className="sheet-section">
-            <div className="section-label">Gameplay Helpers</div>
+            <div className="section-label">Playing</div>
             <div className="toggle-list">
               <ToggleRow
-                label="Dim other numbers"
-                description="Softens non-matching digits when a number is highlighted"
-                checked={settings.dimOtherDigits}
-                onChange={(v) => onUpdate({ dimOtherDigits: v })}
-              />
-              <ToggleRow
-                label="Highlight matching notes"
-                description="Accent matching pencil marks for scanning Fish & Wings"
-                checked={settings.highlightMatchingNotes}
-                onChange={(v) => onUpdate({ highlightMatchingNotes: v })}
-              />
-              <ToggleRow
-                label="Auto-clear pencil marks"
-                description="Remove placed digit from row, column & box notes"
+                label="Auto-clear notes"
+                description="Remove a placed digit from matching row, column, and box notes"
                 checked={settings.autoClearNotes}
                 onChange={(v) => onUpdate({ autoClearNotes: v })}
               />
               <ToggleRow
-                label="Show peer conflicts"
-                description="Flag duplicate digits in the same row, column, or box"
+                label="Show duplicates"
+                description="Flag matching digits in the same row, column, or box"
                 checked={settings.showConflicts}
                 onChange={(v) => onUpdate({ showConflicts: v })}
               />
               <ToggleRow
-                label="Check against solution"
-                description="Immediately highlight any entry that disagrees with the answer"
+                label="Check mistakes"
+                description="Highlight entries that disagree with the puzzle’s solution"
                 checked={settings.checkMistakes}
                 onChange={(v) => onUpdate({ checkMistakes: v })}
               />
               <ToggleRow
-                label="Lock digit-first entry"
-                description="Tapping a pad digit always locks it for multi-cell tap entry"
-                checked={settings.digitFirstLock}
-                onChange={(v) => onUpdate({ digitFirstLock: v })}
-              />
-              <ToggleRow
-                label="Show timer & tier badge"
-                description="Display elapsed time and difficulty in the header"
+                label="Show timer"
+                description="Display elapsed time in the game header"
                 checked={settings.showTimer}
                 onChange={(v) => onUpdate({ showTimer: v })}
+              />
+              <ToggleRow
+                label="Tap number to lock"
+                description="Single-tap a keypad digit to lock repeated entry (otherwise long-press)"
+                checked={settings.tapToLockDigit}
+                onChange={(v) => onUpdate({ tapToLockDigit: v })}
               />
             </div>
           </section>

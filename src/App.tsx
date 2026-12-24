@@ -4,30 +4,37 @@ import { DIFFICULTY_META } from './engine';
 import { AcademyView } from './components/AcademyView';
 import { BottomBar } from './components/BottomBar';
 import { HomeView } from './components/HomeView';
-import { BackIcon, CloseIcon, PaletteIcon } from './components/Icons';
+import { BackIcon, CloseIcon, GearIcon } from './components/Icons';
 import { NumberPad } from './components/NumberPad';
 import { SudokuBoard } from './components/SudokuBoard';
 import { ThemeDisplaySheet } from './components/ThemeDisplaySheet';
 import { WinModal } from './components/WinModal';
-import { getTodayDateString, useSudokuGame, type ScreenView } from './state/useSudokuGame';
+import { getTodayDateString, useSudokuGame } from './state/useSudokuGame';
 import { formatTimerCompact } from './utils/formatTime';
 
 export function App() {
+  const [displaySheetOpen, setDisplaySheetOpen] = useState(false);
+  const [homeModalOpen, setHomeModalOpen] = useState(false);
+  const openedAcademyFromHintRef = useRef(false);
+
   const {
     screen,
     setScreen,
     game,
+    savedMainGame,
+    savedDailyGame,
+    lastDifficulty,
     settings,
     updateSettings,
     stats,
     dailyCompleted,
-    masteredLessons,
+    academyProgress,
     academyLessonId,
     openAcademy,
-    recordMasteredLesson,
+    recordDrillSuccess,
     selectedCell,
     highlightedDigit,
-    lockedTool,
+    lockedDigit,
     pencilMode,
     setPencilMode,
     paused,
@@ -41,10 +48,12 @@ export function App() {
     conflictCells,
     startNewGame,
     startDailyGame,
+    resumeMainGame,
     startImportedGame,
     startPracticePuzzleFromSeed,
     handleCellTap,
     handleDigitTap,
+    handleDigitLongPress,
     handleEraseTap,
     handleUndo,
     handleRestartPuzzle,
@@ -53,15 +62,7 @@ export function App() {
     handleHintTap,
     advanceHintStage,
     applyActiveHint,
-  } = useSudokuGame();
-
-  const [displaySheetOpen, setDisplaySheetOpen] = useState(false);
-  const academyReturnScreenRef = useRef<ScreenView>('home');
-
-  const handleOpenAcademy = (lessonId?: Parameters<typeof openAcademy>[0], fromScreen?: ScreenView) => {
-    academyReturnScreenRef.current = fromScreen ?? (screen === 'game' ? 'game' : 'home');
-    openAcademy(lessonId ?? null);
-  };
+  } = useSudokuGame(displaySheetOpen || homeModalOpen);
 
   const handleCopyPuzzle = async () => {
     if (!game) return;
@@ -78,42 +79,62 @@ export function App() {
       ? Boolean(ACADEMY_LESSON_MAP[activeHint.step.technique])
       : false;
 
+  const hasGameProgress = Boolean(
+    game && !game.completed && (game.undoStack.length > 0 || game.elapsedSeconds > 15)
+  );
+
   return (
     <div className="app-shell">
       {screen === 'academy' ? (
         <AcademyView
           initialLessonId={academyLessonId}
-          masteredLessons={masteredLessons}
+          openedFromGameHint={openedAcademyFromHintRef.current}
+          progress={academyProgress}
           settings={settings}
-          hasActiveGame={Boolean(game && !game.completed)}
-          onBack={() => {
-            const target = academyReturnScreenRef.current === 'game' && game ? 'game' : 'home';
-            setScreen(target);
+          hasActiveGame={Boolean(game && !game.completed) || Boolean(savedMainGame && !savedMainGame.completed)}
+          onBackHome={() => {
+            openedAcademyFromHintRef.current = false;
+            setScreen('home');
+          }}
+          onReturnToGame={() => {
+            openedAcademyFromHintRef.current = false;
+            if (game && !game.completed) {
+              setScreen('game');
+            } else {
+              resumeMainGame();
+            }
           }}
           onOpenSettings={() => setDisplaySheetOpen(true)}
-          onMarkMastered={recordMasteredLesson}
+          onRecordDrillSuccess={recordDrillSuccess}
           onPlayTechniquePuzzle={(puzzle, solution, label) => {
+            openedAcademyFromHintRef.current = false;
             startPracticePuzzleFromSeed(puzzle, solution, label);
           }}
         />
       ) : screen === 'home' || !game ? (
         <HomeView
-          activeGame={game}
+          savedMainGame={savedMainGame}
+          savedDailyGame={savedDailyGame}
+          lastDifficulty={lastDifficulty}
           stats={stats}
           todayStr={getTodayDateString()}
           dailyCompleted={dailyCompleted}
-          masteredLessonsCount={masteredLessons.length}
+          masteredLessonsCount={academyProgress.mastered.length}
           generatingTier={generatingTier}
-          onResumeGame={() => setScreen('game')}
+          onResumeMainGame={resumeMainGame}
           onStartDifficulty={startNewGame}
           onStartDaily={startDailyGame}
           onImportPuzzle={startImportedGame}
-          onOpenAcademy={() => handleOpenAcademy(null, 'home')}
+          onOpenAcademy={() => {
+            openedAcademyFromHintRef.current = false;
+            openAcademy(null);
+          }}
           onOpenSettings={() => setDisplaySheetOpen(true)}
+          onModalStateChange={setHomeModalOpen}
         />
       ) : (
         <div className="game-view">
-          {/* Minimalist Top Bar matching the screenshot: Back | Timer | Palette */}
+          {/* Minimalist Top Bar: Back | Timer & Tier | Settings */}
           <header className="top-bar">
             <button
               type="button"
@@ -122,7 +143,7 @@ export function App() {
                 setActiveHint(null);
                 setScreen('home');
               }}
-              aria-label="Back to difficulty menu"
+              aria-label="Back to menu"
             >
               <BackIcon className="top-bar-icon" />
             </button>
@@ -138,16 +159,15 @@ export function App() {
                   <span className="timer-value">
                     {paused ? 'PAUSED' : formatTimerCompact(game.elapsedSeconds)}
                   </span>
-                  {settings.showDifficultyBadge && (
-                    <span className="tier-pill">
-                      {DIFFICULTY_META[game.tier].label.toUpperCase()}
-                      {game.source === 'daily' ? ' • DAILY' : ''}
-                    </span>
-                  )}
+                  <span className="tier-pill">
+                    {DIFFICULTY_META[game.tier].label.toUpperCase()}
+                    {game.source === 'daily' ? ' • DAILY' : ''}
+                  </span>
                 </>
               ) : (
                 <span className="tier-pill tier-pill--solo">
                   {DIFFICULTY_META[game.tier].label.toUpperCase()}
+                  {game.source === 'daily' ? ' • DAILY' : ''}
                 </span>
               )}
             </button>
@@ -156,16 +176,18 @@ export function App() {
               type="button"
               className="top-bar-btn"
               onClick={() => setDisplaySheetOpen(true)}
-              aria-label="Themes and display settings"
+              aria-label="Settings"
             >
-              <PaletteIcon className="top-bar-icon" />
+              <GearIcon className="top-bar-icon" />
             </button>
           </header>
 
-          {/* Main 9x9 Borderless Floating Board */}
+          {/* Stationary 9x9 Borderless Floating Board */}
           <main className="board-stage">
             <SudokuBoard
-              game={game}
+              values={game.values}
+              given={game.given}
+              notes={game.notes}
               settings={settings}
               selectedCell={selectedCell}
               highlightedDigit={highlightedDigit}
@@ -177,74 +199,90 @@ export function App() {
             />
           </main>
 
-          {/* Progressive 3-Stage Smart Logical Hint Coach */}
-          {activeHint && (
-            <div className={`hint-banner ${activeHint.isErrorWarning ? 'hint-banner--error' : ''}`}>
-              <div className="hint-banner__copy">
-                <div className="hint-banner__top-row">
-                  <span className="hint-banner__title">{activeHint.title}</span>
-                  {!activeHint.isErrorWarning && !activeHint.isNightmareFallback && (
-                    <span className="hint-stage-badge">
-                      {activeHint.stage === 1
-                        ? '1/3 Nudge'
-                        : activeHint.stage === 2
-                        ? '2/3 Pattern'
-                        : '3/3 Proof'}
-                    </span>
-                  )}
-                  {hintHasLesson && activeHint.step && (
+          {/* Bottom Interaction Zone: Either NumberPad OR Progressive Hint Coach (keeps board 100% stationary!) */}
+          <section className="pad-stage">
+            {activeHint ? (
+              <div
+                className={`hint-coach-panel ${activeHint.isErrorWarning ? 'hint-coach-panel--error' : ''}`}
+                role="region"
+                aria-label="Hint coach"
+              >
+                <div className="hint-coach-head">
+                  <div className="hint-coach-titles">
+                    <span className="hint-banner__title">{activeHint.title}</span>
+                    {!activeHint.isErrorWarning && !activeHint.isUnresolvedFallback && (
+                      <span className="hint-stage-badge">
+                        {activeHint.stage === 1
+                          ? 'Look here'
+                          : activeHint.stage === 2
+                          ? 'Pattern'
+                          : 'Explain'}
+                      </span>
+                    )}
+                  </div>
+                  <div className="hint-coach-head-right">
+                    {hintHasLesson && activeHint.step && (
+                      <button
+                        type="button"
+                        className="hint-learn-link"
+                        onClick={() => {
+                          openedAcademyFromHintRef.current = true;
+                          openAcademy(activeHint.step!.technique);
+                        }}
+                      >
+                        Learn ↗
+                      </button>
+                    )}
                     <button
                       type="button"
-                      className="hint-learn-link"
-                      onClick={() => handleOpenAcademy(activeHint.step!.technique, 'game')}
+                      className="hint-close-btn"
+                      onClick={() => setActiveHint(null)}
+                      aria-label="Close hint"
                     >
-                      Learn ↗
+                      <CloseIcon className="icon-xs" />
+                    </button>
+                  </div>
+                </div>
+
+                <p className="hint-coach-msg">{activeHint.message}</p>
+
+                <div className="hint-coach-actions">
+                  {!activeHint.isErrorWarning &&
+                  !activeHint.isUnresolvedFallback &&
+                  activeHint.stage < 3 ? (
+                    <button type="button" className="primary-btn" onClick={advanceHintStage}>
+                      {activeHint.stage === 1 ? 'Show pattern →' : 'Explain answer →'}
+                    </button>
+                  ) : (
+                    <button type="button" className="primary-btn" onClick={applyActiveHint}>
+                      {activeHint.isErrorWarning
+                        ? 'Clear wrong entries'
+                        : activeHint.isUnresolvedFallback
+                        ? 'Reveal cell'
+                        : 'Apply'}
                     </button>
                   )}
                 </div>
-                <div className="hint-banner__msg">{activeHint.message}</div>
               </div>
-              <div className="hint-banner__actions">
-                {!activeHint.isErrorWarning &&
-                !activeHint.isNightmareFallback &&
-                activeHint.stage < 3 ? (
-                  <button type="button" className="hint-apply-btn" onClick={advanceHintStage}>
-                    {activeHint.stage === 1 ? 'Pattern' : 'Answer'}
-                  </button>
-                ) : (
-                  <button type="button" className="hint-apply-btn" onClick={applyActiveHint}>
-                    Apply
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className="hint-close-btn"
-                  onClick={() => setActiveHint(null)}
-                  aria-label="Dismiss hint"
-                >
-                  <CloseIcon className="icon-xs" />
-                </button>
-              </div>
-            </div>
-          )}
-
-          {/* Circular 2x5 Number Pad */}
-          <section className="pad-stage">
-            <NumberPad
-              remainingCounts={remainingCounts}
-              highlightedDigit={highlightedDigit}
-              lockedTool={lockedTool}
-              pencilMode={pencilMode}
-              onDigitTap={handleDigitTap}
-              onEraseTap={handleEraseTap}
-            />
+            ) : (
+              <NumberPad
+                remainingCounts={remainingCounts}
+                highlightedDigit={highlightedDigit}
+                lockedDigit={lockedDigit}
+                pencilMode={pencilMode}
+                onDigitTap={handleDigitTap}
+                onDigitLongPress={handleDigitLongPress}
+                onEraseTap={handleEraseTap}
+              />
+            )}
           </section>
 
-          {/* Minimalist 4-Icon Bottom Toolbar */}
+          {/* Clean 4-Icon Bottom Toolbar: More | Hint | Pencil | Undo */}
           <BottomBar
             pencilMode={pencilMode}
-            canUndo={game.undoStack.length > 0}
-            hasActiveHint={activeHint !== null}
+            canUndo={game.undoStack.length > 0 && !game.completed}
+            hintStage={activeHint ? activeHint.stage : null}
+            hasProgress={hasGameProgress}
             onTogglePencil={() => setPencilMode((m) => !m)}
             onHintTap={handleHintTap}
             onUndo={handleUndo}

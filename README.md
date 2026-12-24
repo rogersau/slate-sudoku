@@ -6,12 +6,17 @@ A minimalist, offline-first Sudoku Progressive Web App built for players who lov
 
 ## Key Features
 
-### 1. Elimination Shading (Visual Cross-Hatching)
-Highlight any digit (by tapping a filled cell on the board or a button on the circular number pad) and Slate Sudoku **darkens every row and column blocked by existing instances of that number**, making remaining valid candidate cells jump right off the grid.
-- Switch scope anytime in the Palette drawer: **Rows & Cols**, **Rows, Cols & 3×3 Boxes**, or **Off**.
-- Tune darkness intensity (**Subtle**, **Medium**, **Deep**) across all 6 color themes.
+### 1. High-Contrast Elimination Shading (Visual Cross-Hatching)
+Tap any filled number on the board—or tap a digit on the number pad—and Slate Sudoku **darkens every impossible row, column, and 3×3 box** while lifting open candidate squares so valid spots jump straight off the grid (even at low phone brightness).
+- Switch scope anytime in Settings (`⚙`): **Lines + boxes** (default), **Lines**, or **Off**, with a live preview.
+- Choose **Normal** or **Strong** contrast across all 6 color themes.
 
-### 2. Genuinely Hard, Human-Logic-Graded Difficulties
+### 2. Predictable, Friction-Free Controls
+- **Tap a filled square** or **tap a keypad digit** (with no editable square selected) to inspect & shade—never accidentally arms placement.
+- **Tap an empty square → tap a digit** to enter or replace; **long-press any keypad digit** to explicitly lock it for rapid multi-cell entry (or enable *Tap number to lock* in Settings).
+- Unmistakable dashed **Notes mode** across the keypad, **Auto-fill notes** in the `•••` menu, and protected saves so Today’s puzzle or Academy practice never overwrites an unfinished game.
+
+### 3. Genuinely Hard, Human-Logic-Graded Difficulties
 Instead of faking difficulty by counting empty cells, Slate Sudoku includes a full **human-logic solver & difficulty grader** (`src/engine/humanSolver.ts`) implementing 25+ deductive techniques:
 
 | Tier | SE Estimate | Techniques Required |

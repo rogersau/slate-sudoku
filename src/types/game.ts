@@ -2,43 +2,47 @@ import type { DifficultyTier, GradeResult, SolveStep } from '../engine/types';
 import type { ThemeId } from '../themes';
 
 export type EliminationScope = 'row-col' | 'row-col-box' | 'off';
-export type EliminationDepth = 'subtle' | 'medium' | 'deep';
+export type EliminationContrast = 'normal' | 'strong';
 
 export interface GameSettings {
   themeId: ThemeId;
   eliminationScope: EliminationScope;
-  eliminationDepth: EliminationDepth;
+  eliminationContrast: EliminationContrast;
   autoClearNotes: boolean;
   showConflicts: boolean;
   checkMistakes: boolean;
   showTimer: boolean;
-  showDifficultyBadge: boolean;
-  highlightMatchingNotes: boolean;
-  dimOtherDigits: boolean;
-  digitFirstLock: boolean;
+  tapToLockDigit: boolean;
 }
 
 export const DEFAULT_SETTINGS: GameSettings = {
   themeId: 'slate',
-  eliminationScope: 'row-col',
-  eliminationDepth: 'deep',
+  eliminationScope: 'row-col-box',
+  eliminationContrast: 'strong',
   autoClearNotes: true,
   showConflicts: true,
   checkMistakes: false,
   showTimer: true,
-  showDifficultyBadge: true,
-  highlightMatchingNotes: true,
-  dimOtherDigits: true,
-  digitFirstLock: false,
+  tapToLockDigit: false,
 };
+
+export type InteractionState =
+  | { kind: 'idle' }
+  | { kind: 'cell'; cell: number }
+  | { kind: 'inspect'; digit: number }
+  | { kind: 'locked'; digit: number };
 
 export interface BoardSnapshot {
   values: number[];
   notes: number[];
+  provenElims: number[];
 }
+
+export type GameSlot = 'main' | 'daily' | 'practice';
 
 export interface ActiveGame {
   id: string;
+  slot: GameSlot;
   puzzle: string;
   solution: string;
   tier: DifficultyTier;
@@ -47,7 +51,8 @@ export interface ActiveGame {
   seedLabel?: string;
   given: boolean[];
   values: number[];
-  notes: number[]; // 9-bit candidate masks per cell
+  notes: number[]; // Player's personal pencil marks
+  provenElims: number[]; // Solver-verified eliminations applied via hints (separate from player notes!)
   elapsedSeconds: number;
   hintsUsed: number;
   mistakes: number;
@@ -72,9 +77,16 @@ export interface ActiveHint {
   step: SolveStep | null;
   stage: HintStage;
   isErrorWarning?: boolean;
-  isNightmareFallback?: boolean;
+  isUnresolvedFallback?: boolean;
   fallbackCell?: number;
   fallbackDigit?: number;
   message: string;
   title: string;
+}
+
+export interface AcademyProgress {
+  /** Number of unaided drill completions per technique ID */
+  unaidedCounts: Record<string, number>;
+  /** Techniques explicitly mastered (>= 2 unaided drills) */
+  mastered: string[];
 }

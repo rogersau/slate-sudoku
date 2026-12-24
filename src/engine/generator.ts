@@ -1,8 +1,9 @@
 import { countSolutions, formatPuzzleString, generateCompleteGrid, parsePuzzleString, solveBoard } from './fastSolver';
 import { applyStep, createSolverState, findNextStep, gradePuzzle, isSolvedBoard } from './humanSolver';
 import { applyIsomorphism, hashString, mulberry32 } from './isomorphism';
+import { MID_TIER_BANK } from './midTierBank';
 import { VERIFIED_PUZZLE_BANK } from './puzzleBank';
-import { DIFFICULTY_ORDER, type DifficultyTier, type GeneratedPuzzle } from './types';
+import type { DifficultyTier, GeneratedPuzzle } from './types';
 
 function shuffleIndices(rng: () => number): number[] {
   const arr = Array.from({ length: 81 }, (_, i) => i);
@@ -15,10 +16,6 @@ function shuffleIndices(rng: () => number): number[] {
   return arr;
 }
 
-/**
- * Generates a single minimal unique puzzle from a random complete grid.
- * If `symmetric` is true, digs in 180-degree rotational pairs first for clean visual balance.
- */
 export function digMinimalPuzzle(
   rng: () => number = Math.random,
   options: { targetClues?: number; symmetric?: boolean } = {}
@@ -50,7 +47,6 @@ export function digMinimalPuzzle(
         puzzle[b] = vb;
       }
     }
-    // Try center cell
     if (clues > targetClues) {
       const vc = puzzle[40]!;
       puzzle[40] = 0;
@@ -77,9 +73,6 @@ export function digMinimalPuzzle(
   return { puzzle, solution };
 }
 
-/**
- * Fast pre-check: returns true if puzzle can be solved with Singles ONLY (easy).
- */
 export function isEasyOnly(board: Uint8Array): boolean {
   const state = createSolverState(board);
   while (!isSolvedBoard(state.board)) {
@@ -105,27 +98,38 @@ export interface GenerateOptions {
 }
 
 /**
- * Generates or deals a guaranteed-unique, logic-graded puzzle of the requested difficulty tier.
- * - For Easy / Medium / Hard / Expert: actively generates fresh puzzles on the fly.
- * - For Extreme / Diabolical / Inhuman: tries live generation briefly, then deals a freshly
- *   isomorphized puzzle from the verified hard bank (over 1.2 trillion distinct variants per seed)
- *   so gameplay starts instantaneously with mathematically verified high-tier logic.
+ * Generates or deals a guaranteed-unique, accurately logic-graded puzzle of the requested tier.
+ * Never silently downgrades or upgrades a requested tier.
  */
 export function generatePuzzleForTier(
   tier: DifficultyTier,
   options: GenerateOptions = {}
 ): GeneratedPuzzle {
   const rng = options.rng ?? Math.random;
-  const targetIdx = DIFFICULTY_ORDER.indexOf(tier);
 
-  // Easy: clean symmetric dig around 34–40 clues, strictly singles-only
   if (tier === 'easy') {
-    const attempts = options.maxAttempts ?? 40;
+    const attempts = options.maxAttempts ?? 60;
     for (let a = 0; a < attempts; a++) {
       const targetClues = 34 + Math.floor(rng() * 7);
       const { puzzle, solution } = digMinimalPuzzle(rng, { targetClues, symmetric: true });
       const grade = gradePuzzle(puzzle, { allowForcingChains: false, verifyUniqueness: false });
-      if (grade.tier === 'easy' && grade.solved) {
+      if (grade.solved && grade.tier === 'easy') {
+        return {
+          id: makePuzzleId('easy', rng),
+          puzzle: formatPuzzleString(puzzle),
+          solution: formatPuzzleString(solution),
+          tier: 'easy',
+          grade,
+          source: 'generated',
+          seedLabel: options.seedLabel,
+        };
+      }
+    }
+    // Guaranteed easy fallback (slightly more clues)
+    for (let a = 0; a < 30; a++) {
+      const { puzzle, solution } = digMinimalPuzzle(rng, { targetClues: 42, symmetric: true });
+      const grade = gradePuzzle(puzzle, { allowForcingChains: false, verifyUniqueness: false });
+      if (grade.solved && grade.tier === 'easy') {
         return {
           id: makePuzzleId('easy', rng),
           puzzle: formatPuzzleString(puzzle),
@@ -139,18 +143,15 @@ export function generatePuzzleForTier(
     }
   }
 
-  // Medium & Hard: active digging to minimal/near-minimal puzzles
   if (tier === 'medium' || tier === 'hard') {
-    const attempts = options.maxAttempts ?? (tier === 'medium' ? 80 : 180);
-    let bestCandidate: { puzzle: Uint8Array; solution: Uint8Array; grade: ReturnType<typeof gradePuzzle> } | null = null;
-
+    const attempts = options.maxAttempts ?? (tier === 'medium' ? 24 : 18);
     for (let a = 0; a < attempts; a++) {
-      const targetClues = tier === 'medium' ? 27 + Math.floor(rng() * 6) : 22 + Math.floor(rng() * 5);
+      const targetClues = tier === 'medium' ? 27 + Math.floor(rng() * 6) : 21 + Math.floor(rng() * 5);
       const symmetric = tier === 'medium' && a % 2 === 0;
       const { puzzle, solution } = digMinimalPuzzle(rng, { targetClues, symmetric });
       if (isEasyOnly(puzzle)) continue;
       const grade = gradePuzzle(puzzle, { allowForcingChains: false, verifyUniqueness: false });
-      if (grade.tier === tier) {
+      if (grade.solved && grade.tier === tier) {
         return {
           id: makePuzzleId(tier, rng),
           puzzle: formatPuzzleString(puzzle),
@@ -161,31 +162,31 @@ export function generatePuzzleForTier(
           seedLabel: options.seedLabel,
         };
       }
-      // Track closest match as fallback
-      const candIdx = DIFFICULTY_ORDER.indexOf(grade.tier);
-      if (
-        !bestCandidate ||
-        Math.abs(candIdx - targetIdx) < Math.abs(DIFFICULTY_ORDER.indexOf(bestCandidate.grade.tier) - targetIdx)
-      ) {
-        bestCandidate = { puzzle, solution, grade };
-      }
     }
 
-    if (bestCandidate) {
+    // Verified isomorphic fallback for guaranteed exact tier fidelity
+    const midBank = MID_TIER_BANK[tier];
+    if (midBank.length > 0) {
+      const usedSet = new Set(options.usedBankIndices ?? []);
+      const unused = midBank.map((_, idx) => idx).filter((idx) => !usedSet.has(idx));
+      const pool = unused.length > 0 ? unused : midBank.map((_, idx) => idx);
+      const chosenIdx = pool[Math.floor(rng() * pool.length)]!;
+      const entry = midBank[chosenIdx]!;
+      const transformed = applyIsomorphism(entry.puzzle, entry.solution, rng);
+      const board = parsePuzzleString(transformed.puzzle)!;
+      const grade = gradePuzzle(board, { allowForcingChains: false, verifyUniqueness: false });
       return {
         id: makePuzzleId(tier, rng),
-        puzzle: formatPuzzleString(bestCandidate.puzzle),
-        solution: formatPuzzleString(bestCandidate.solution),
-        tier: bestCandidate.grade.tier,
-        grade: bestCandidate.grade,
-        source: 'generated',
-        seedLabel: options.seedLabel,
+        puzzle: transformed.puzzle,
+        solution: transformed.solution,
+        tier: grade.tier,
+        grade,
+        source: 'bank',
+        seedLabel: options.seedLabel ?? `seed-${chosenIdx + 1}`,
       };
     }
   }
 
-  // Expert / Extreme / Diabolical / Inhuman: use verified bank + random isomorphism for instant
-  // guaranteed tier fidelity (with optional live mining in worker for Expert/Extreme).
   if (
     tier === 'expert' ||
     tier === 'extreme' ||
@@ -218,44 +219,9 @@ export function generatePuzzleForTier(
         seedLabel: options.seedLabel ?? `seed-${chosenIdx + 1}`,
       };
     }
-
-    // Fallback live search if bank is empty (e.g., before mining)
-    const attempts = options.maxAttempts ?? 120;
-    let hardest: { puzzle: Uint8Array; solution: Uint8Array; grade: ReturnType<typeof gradePuzzle> } | null = null;
-    for (let a = 0; a < attempts; a++) {
-      const { puzzle, solution } = digMinimalPuzzle(rng, { targetClues: 17, symmetric: false });
-      if (isEasyOnly(puzzle)) continue;
-      const grade = gradePuzzle(puzzle, { allowForcingChains: true, verifyUniqueness: false });
-      if (grade.tier === tier) {
-        return {
-          id: makePuzzleId(tier, rng),
-          puzzle: formatPuzzleString(puzzle),
-          solution: formatPuzzleString(solution),
-          tier,
-          grade,
-          source: 'generated',
-          seedLabel: options.seedLabel,
-        };
-      }
-      if (!hardest || grade.maxStepScore > hardest.grade.maxStepScore) {
-        hardest = { puzzle, solution, grade };
-      }
-    }
-    if (hardest) {
-      return {
-        id: makePuzzleId(tier, rng),
-        puzzle: formatPuzzleString(hardest.puzzle),
-        solution: formatPuzzleString(hardest.solution),
-        tier: hardest.grade.tier,
-        grade: hardest.grade,
-        source: 'generated',
-        seedLabel: options.seedLabel,
-      };
-    }
   }
 
-  // Final guaranteed fallback (easy)
-  const { puzzle, solution } = digMinimalPuzzle(rng, { targetClues: 36, symmetric: true });
+  const { puzzle, solution } = digMinimalPuzzle(rng, { targetClues: 38, symmetric: true });
   const grade = gradePuzzle(puzzle, { allowForcingChains: false, verifyUniqueness: false });
   return {
     id: makePuzzleId(tier, rng),
@@ -268,20 +234,18 @@ export function generatePuzzleForTier(
   };
 }
 
-/**
- * Generates a deterministic daily challenge puzzle for a given YYYY-MM-DD date string.
- * Alternates between Extreme and Diabolical (with Inhuman on Sundays!).
- */
+export function getDailyTierForDate(dateStr: string): DifficultyTier {
+  const parsedDate = new Date(`${dateStr}T00:00:00Z`);
+  const dayOfWeek = Number.isNaN(parsedDate.getTime()) ? 0 : parsedDate.getUTCDay();
+  if (dayOfWeek === 0) return 'inhuman';
+  if (dayOfWeek === 3 || dayOfWeek === 6) return 'diabolical';
+  return 'extreme';
+}
+
 export function generateDailyPuzzle(dateStr: string): GeneratedPuzzle {
   const seed = hashString(`slate-sudoku-daily-${dateStr}`);
   const rng = mulberry32(seed);
-  const parsedDate = new Date(`${dateStr}T00:00:00Z`);
-  const dayOfWeek = Number.isNaN(parsedDate.getTime()) ? 0 : parsedDate.getUTCDay();
-
-  let tier: DifficultyTier;
-  if (dayOfWeek === 0) tier = 'inhuman'; // Sunday Boss
-  else if (dayOfWeek === 3 || dayOfWeek === 6) tier = 'diabolical';
-  else tier = 'extreme';
+  const tier = getDailyTierForDate(dateStr);
 
   const generated = generatePuzzleForTier(tier, {
     rng,
@@ -296,9 +260,6 @@ export function generateDailyPuzzle(dateStr: string): GeneratedPuzzle {
   };
 }
 
-/**
- * Validates, solves, and grades a user-imported 81-character Sudoku string.
- */
 export function importCustomPuzzle(input: string): {
   ok: true;
   puzzle: GeneratedPuzzle;

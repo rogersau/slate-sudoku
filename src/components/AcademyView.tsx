@@ -9,26 +9,30 @@ import {
 import {
   DIFFICULTY_META,
   applyIsomorphismToSnapshot,
+  bit,
   cellLabel,
   createSolverState,
   findNextStep,
   maskToDigits,
   parsePuzzleString,
+  sees,
   type SolveStep,
   type TechniqueId,
 } from '../engine';
-import type { GameSettings } from '../types/game';
-import { BackIcon, CheckIcon, PaletteIcon } from './Icons';
+import type { AcademyProgress, GameSettings } from '../types/game';
+import { BackIcon, CheckIcon, GearIcon } from './Icons';
 import { LessonBoard } from './LessonBoard';
 
 interface AcademyViewProps {
   initialLessonId: TechniqueId | null;
-  masteredLessons: string[];
+  openedFromGameHint: boolean;
+  progress: AcademyProgress;
   settings: GameSettings;
   hasActiveGame: boolean;
-  onBack: () => void;
+  onBackHome: () => void;
+  onReturnToGame: () => void;
   onOpenSettings: () => void;
-  onMarkMastered: (techniqueId: TechniqueId) => void;
+  onRecordDrillSuccess: (techniqueId: TechniqueId, unaided: boolean) => void;
   onPlayTechniquePuzzle: (puzzle: string, solution: string, label: string) => void;
 }
 
@@ -41,10 +45,7 @@ interface PreparedSession {
   step: SolveStep | null;
 }
 
-function buildSessionFromSnapshot(
-  snap: DrillSnapshot,
-  randomize: boolean
-): PreparedSession {
+function buildSessionFromSnapshot(snap: DrillSnapshot, randomize: boolean): PreparedSession {
   const transformed = randomize
     ? applyIsomorphismToSnapshot(snap.board, snap.cands, snap.solution, Math.random)
     : { board: snap.board, cands: snap.cands, solution: snap.solution };
@@ -64,14 +65,44 @@ function buildSessionFromSnapshot(
   };
 }
 
+function explainWrongDrillPick(
+  cell: number,
+  digit: number,
+  step: SolveStep,
+  boardValues: number[],
+  cands: number[]
+): string {
+  if (boardValues[cell] !== 0) {
+    return `${cellLabel(cell)} is already filled. Tap an empty square with a candidate for ${digit}.`;
+  }
+  if ((cands[cell]! & bit(digit)) === 0) {
+    return `${cellLabel(cell)} doesn’t have ${digit} as a candidate.`;
+  }
+  const evSet = new Set([...(step.visual?.evidenceCells ?? step.focusCells), ...(step.visual?.supportCells ?? [])]);
+  if (evSet.has(cell)) {
+    return `${cellLabel(cell)} is part of the pattern itself — look for a square outside the pattern that gets affected.`;
+  }
+  const ends = step.visual?.evidenceCells ?? step.focusCells;
+  if (ends.length === 2) {
+    const seesA = sees(cell, ends[0]!);
+    const seesB = sees(cell, ends[1]!);
+    if ((seesA && !seesB) || (!seesA && seesB)) {
+      return `${cellLabel(cell)} only shares a house with one of the two ends — it could still hold ${digit}.`;
+    }
+  }
+  return `${cellLabel(cell)} (${digit}) isn’t affected by this ${step.name}. Tap Hint if you want to see the pattern.`;
+}
+
 export function AcademyView({
   initialLessonId,
-  masteredLessons,
+  openedFromGameHint,
+  progress,
   settings,
   hasActiveGame,
-  onBack,
+  onBackHome,
+  onReturnToGame,
   onOpenSettings,
-  onMarkMastered,
+  onRecordDrillSuccess,
   onPlayTechniquePuzzle,
 }: AcademyViewProps) {
   const [selectedId, setSelectedId] = useState<TechniqueId | null>(initialLessonId);
@@ -80,6 +111,8 @@ export function AcademyView({
   // Walkthrough state
   const [walkStepIdx, setWalkStepIdx] = useState<0 | 1 | 2>(0);
   const [walkApplied, setWalkApplied] = useState(false);
+  const [showAllNotes, setShowAllNotes] = useState(false);
+  const [showTipDrawer, setShowTipDrawer] = useState(false);
   const [sampleIndex, setSampleIndex] = useState(0);
 
   // Drill state
@@ -87,9 +120,10 @@ export function AcademyView({
   const [drillSelectedCell, setDrillSelectedCell] = useState<number | null>(null);
   const [drillHighlightDigit, setDrillHighlightDigit] = useState<number | null>(null);
   const [drillReveal, setDrillReveal] = useState<0 | 2 | 3>(0);
+  const [drillAssisted, setDrillAssisted] = useState(false);
   const [foundKeys, setFoundKeys] = useState<Set<string>>(() => new Set());
   const [drillFeedback, setDrillFeedback] = useState<{ kind: 'ok' | 'err' | 'info'; text: string } | null>(null);
-  const [drillCompleted, setDrillCompleted] = useState(false);
+  const [drillPassed, setDrillPassed] = useState(false);
 
   useEffect(() => {
     setSelectedId(initialLessonId);
@@ -110,34 +144,9 @@ export function AcademyView({
       const snap = snapshots[sampleIndex % snapshots.length]!;
       return buildSessionFromSnapshot(snap, false);
     }
-    // Drill mode: fresh randomized isomorphism every time!
     const snap = snapshots[drillSeedCounter % snapshots.length]!;
     return buildSessionFromSnapshot(snap, true);
   }, [drillSeedCounter, lesson, mode, sampleIndex, snapshots]);
-
-  const resetForLesson = useCallback((nextId: TechniqueId | null, nextMode: 'walkthrough' | 'drill' = 'walkthrough') => {
-    setSelectedId(nextId);
-    setMode(nextMode);
-    setWalkStepIdx(0);
-    setWalkApplied(false);
-    setSampleIndex(0);
-    setDrillSelectedCell(null);
-    setDrillHighlightDigit(null);
-    setDrillReveal(0);
-    setFoundKeys(new Set());
-    setDrillFeedback(null);
-    setDrillCompleted(false);
-  }, []);
-
-  const startFreshDrill = useCallback(() => {
-    setDrillSeedCounter((c) => c + 1);
-    setDrillSelectedCell(null);
-    setDrillHighlightDigit(null);
-    setDrillReveal(0);
-    setFoundKeys(new Set());
-    setDrillFeedback(null);
-    setDrillCompleted(false);
-  }, []);
 
   const step = session?.step ?? null;
   const isPlacementStep = (step?.placements.length ?? 0) > 0;
@@ -146,43 +155,101 @@ export function AcademyView({
     return isPlacementStep ? step.placements : step.eliminations;
   }, [isPlacementStep, step]);
 
-  // Cap required discoveries on huge multi-elim clusters (e.g. 3D Medusa wiping 8 cells) to 3 so drills stay crisp!
-  const requiredToPass = Math.min(targetList.length, 3);
+  const singleDigitTarget = useMemo(() => {
+    if (!lesson?.isSingleDigitDrill || !step?.digit) return null;
+    return step.digit;
+  }, [lesson, step]);
 
-  const handleDrillCandidatePick = (cell: number, digit: number) => {
-    if (!step || !lesson || drillCompleted) return;
+  // Preselect the pattern's digit automatically in single-digit drills so the learner can scan & answer in ONE tap!
+  useEffect(() => {
+    if (mode === 'drill') {
+      setDrillHighlightDigit(singleDigitTarget);
+    }
+  }, [mode, singleDigitTarget, drillSeedCounter, selectedId]);
+
+  const resetForLesson = useCallback((nextId: TechniqueId | null, nextMode: 'walkthrough' | 'drill' = 'walkthrough') => {
+    setSelectedId(nextId);
+    setMode(nextMode);
+    setWalkStepIdx(0);
+    setWalkApplied(false);
+    setShowAllNotes(false);
+    setShowTipDrawer(false);
+    setSampleIndex(0);
+    setDrillSelectedCell(null);
+    setDrillHighlightDigit(null);
+    setDrillReveal(0);
+    setDrillAssisted(false);
+    setFoundKeys(new Set());
+    setDrillFeedback(null);
+    setDrillPassed(false);
+  }, []);
+
+  const startFreshDrill = useCallback(() => {
+    setDrillSeedCounter((c) => c + 1);
+    setDrillSelectedCell(null);
+    setDrillReveal(0);
+    setDrillAssisted(false);
+    setFoundKeys(new Set());
+    setDrillFeedback(null);
+    setDrillPassed(false);
+  }, []);
+
+  const handleDrillAnswer = (cell: number, digit: number) => {
+    if (!step || !lesson || !session || drillPassed) return;
     const key = `${cell}:${digit}`;
     if (foundKeys.has(key)) return;
 
-    const isTarget = targetList.some((t) => t.cell === cell && t.digit === digit);
-    if (isTarget) {
+    const isCorrect = targetList.some((t) => t.cell === cell && t.digit === digit);
+    if (isCorrect) {
       const nextFound = new Set(foundKeys);
       nextFound.add(key);
       setFoundKeys(nextFound);
+      setDrillPassed(true);
+      setDrillReveal(3);
+      setDrillSelectedCell(null);
 
-      if (nextFound.size >= requiredToPass) {
-        setDrillCompleted(true);
-        setDrillReveal(3);
-        onMarkMastered(lesson.id);
-        setDrillFeedback({
-          kind: 'ok',
-          text: `Nailed it! ${step.description}`,
-        });
-      } else {
-        setDrillFeedback({
-          kind: 'ok',
-          text: `Spot on! ${digit} in ${cellLabel(cell)} (${nextFound.size}/${requiredToPass} found — find ${requiredToPass - nextFound.size} more).`,
-        });
-      }
+      // Award unaided progress only when the learner did NOT reveal the answer
+      onRecordDrillSuccess(lesson.id, !drillAssisted);
+
+      const remainingOthers = targetList.length - nextFound.size;
+      const suffix = remainingOthers > 0 ? ` (${remainingOthers} more also affected.)` : '';
+      setDrillFeedback({
+        kind: 'ok',
+        text: `${drillAssisted ? 'Got it!' : 'Correct!'} ${step.description}${suffix}`,
+      });
     } else {
       setDrillFeedback({
         kind: 'err',
-        text: `${cellLabel(cell)} (${digit}) isn’t ${isPlacementStep ? 'placed' : 'eliminated'} by this ${lesson.shortTitle}. Try scanning with the digit filter or tap Show Pattern.`,
+        text: explainWrongDrillPick(cell, digit, step, session.boardValues, session.cands),
       });
     }
   };
 
-  const masteredSet = useMemo(() => new Set(masteredLessons), [masteredLessons]);
+  const handleProgressiveDrillHint = () => {
+    if (!step) return;
+    if (drillReveal === 0) {
+      setDrillReveal(2);
+      setDrillHighlightDigit(null);
+      setDrillFeedback({
+        kind: 'info',
+        text: step.nudge ?? 'Pattern highlighted — now pick the affected square.',
+      });
+    } else {
+      setDrillReveal(3);
+      setDrillAssisted(true);
+      setDrillHighlightDigit(null);
+      setDrillFeedback({
+        kind: 'info',
+        text: step.description,
+      });
+    }
+  };
+
+  const masteredSet = useMemo(() => new Set(progress.mastered), [progress.mastered]);
+  const nextUnmasteredLesson = useMemo(
+    () => ACADEMY_LESSONS.find((l) => !masteredSet.has(l.id)) ?? ACADEMY_LESSONS[0]!,
+    [masteredSet]
+  );
 
   // =========================================================================
   // ACADEMY CURRICULUM INDEX
@@ -191,29 +258,46 @@ export function AcademyView({
     return (
       <div className="academy-view">
         <header className="top-bar">
-          <button type="button" className="top-bar-btn" onClick={onBack} aria-label="Back">
+          <button
+            type="button"
+            className="top-bar-btn"
+            onClick={openedFromGameHint && hasActiveGame ? onReturnToGame : onBackHome}
+            aria-label="Back"
+          >
             <BackIcon className="top-bar-icon" />
           </button>
           <div className="academy-title-cluster">
-            <span className="academy-header-title">Technique Academy</span>
+            <span className="academy-header-title">Learn techniques</span>
             <span className="academy-header-sub">
-              {masteredLessons.length} / {ACADEMY_LESSONS.length} Mastered
+              {progress.mastered.length} of {ACADEMY_LESSONS.length} mastered
             </span>
           </div>
           <button
             type="button"
             className="top-bar-btn"
             onClick={onOpenSettings}
-            aria-label="Theme and display settings"
+            aria-label="Settings"
           >
-            <PaletteIcon className="top-bar-icon" />
+            <GearIcon className="top-bar-icon" />
           </button>
         </header>
 
         <main className="academy-scroll">
-          <div className="academy-intro">
-            Step through visual proofs on real boards, then drill each technique on freshly rotated grids until spotting X-Wings, Wings, and Chains feels effortless.
-          </div>
+          {/* Single prominent Continue Learning card */}
+          <button
+            type="button"
+            className="continue-card"
+            onClick={() => resetForLesson(nextUnmasteredLesson.id, 'walkthrough')}
+          >
+            <div className="continue-card__left">
+              <span className="continue-eyebrow">
+                {progress.mastered.length === 0 ? 'Start learning' : 'Continue learning'}
+              </span>
+              <span className="continue-title">{nextUnmasteredLesson.title}</span>
+              <span className="continue-meta">{nextUnmasteredLesson.oneLiner}</span>
+            </div>
+            <span className="continue-cta">→</span>
+          </button>
 
           {ACADEMY_CATEGORIES.map((category) => {
             const lessons = ACADEMY_LESSONS.filter((l) => l.category === category);
@@ -223,29 +307,27 @@ export function AcademyView({
                 <div className="academy-list">
                   {lessons.map((item) => {
                     const mastered = masteredSet.has(item.id);
+                    const count = progress.unaidedCounts[item.id] ?? 0;
                     return (
                       <button
                         key={item.id}
                         type="button"
-                        className={`lesson-card ${mastered ? 'lesson-card--mastered' : ''}`}
+                        className={`lesson-row ${mastered ? 'lesson-row--mastered' : ''}`}
                         onClick={() => resetForLesson(item.id, 'walkthrough')}
                       >
-                        <div className="lesson-card__main">
-                          <div className="lesson-card__top">
-                            <span className="lesson-card__name">{item.title}</span>
-                            <span className="lesson-tier-chip">
-                              {DIFFICULTY_META[item.tier].label}
-                            </span>
-                          </div>
-                          <div className="lesson-card__one-liner">{item.oneLiner}</div>
+                        <div className="lesson-row__copy">
+                          <span className="lesson-row__name">{item.title}</span>
+                          <span className="lesson-row__sub">{item.oneLiner}</span>
                         </div>
-                        <div className="lesson-card__status">
+                        <div className="lesson-row__right">
                           {mastered ? (
                             <span className="mastered-badge" aria-label="Mastered">
                               <CheckIcon className="icon-xs" />
                             </span>
+                          ) : count > 0 ? (
+                            <span className="lesson-progress-pill">{count}/2</span>
                           ) : (
-                            <span className="lesson-arrow">→</span>
+                            <span className="lesson-chevron">›</span>
                           )}
                         </div>
                       </button>
@@ -257,7 +339,7 @@ export function AcademyView({
           })}
 
           {hasActiveGame && (
-            <button type="button" className="ghost-btn" onClick={onBack}>
+            <button type="button" className="ghost-btn" onClick={onReturnToGame}>
               Return to your game
             </button>
           )}
@@ -267,7 +349,7 @@ export function AcademyView({
   }
 
   // =========================================================================
-  // INTERACTIVE LESSON & PRACTICE DRILL VIEW
+  // INTERACTIVE LESSON & PRACTICE DRILL ("ONE BOARD, ONE THOUGHT, ONE ACTION")
   // =========================================================================
   const lessonIdx = ACADEMY_LESSONS.findIndex((l) => l.id === lesson.id);
   const nextLesson =
@@ -276,13 +358,12 @@ export function AcademyView({
       : null;
 
   const walkthroughStages = step?.visual?.walkthrough ?? [
-    { label: '1. Spot the pattern', text: lesson.oneLiner },
-    { label: '2. Why it works', text: lesson.howItWorks },
+    { label: '1. Spot it', text: lesson.oneLiner },
+    { label: '2. Why it works', text: lesson.spotFastTip },
     { label: '3. Result', text: step?.description ?? '' },
   ];
   const activeWalkStage =
     walkthroughStages[Math.min(walkStepIdx, walkthroughStages.length - 1)]!;
-
   const walkRevealLevel: 1 | 2 | 3 = walkStepIdx === 0 ? 1 : walkStepIdx === 1 ? 2 : 3;
 
   const selectedCellCands =
@@ -293,65 +374,65 @@ export function AcademyView({
       ? maskToDigits(session.cands[drillSelectedCell]!)
       : [];
 
+  // Direct Back when launched from an in-game hint!
+  const handleLessonBack = () => {
+    if (openedFromGameHint && initialLessonId === lesson.id && hasActiveGame) {
+      onReturnToGame();
+    } else {
+      resetForLesson(null);
+    }
+  };
+
+  const nextActionLabel =
+    walkStepIdx === 0
+      ? 'Show me why →'
+      : walkStepIdx === 1
+      ? isPlacementStep
+        ? 'What does it place? →'
+        : 'What can I remove? →'
+      : 'Try one yourself →';
+
   return (
     <div className="academy-view">
       <header className="top-bar">
         <button
           type="button"
           className="top-bar-btn"
-          onClick={() => resetForLesson(null)}
-          aria-label="Back to academy list"
+          onClick={handleLessonBack}
+          aria-label={openedFromGameHint ? 'Return to game' : 'Back to lessons'}
         >
           <BackIcon className="top-bar-icon" />
         </button>
 
         <div className="academy-title-cluster">
-          <span className="academy-header-title">{lesson.shortTitle}</span>
+          <span className="academy-header-title">{lesson.title}</span>
           <span className="academy-header-sub">
-            {DIFFICULTY_META[lesson.tier].label.toUpperCase()}
-            {masteredSet.has(lesson.id) ? ' • MASTERED' : ''}
+            {mode === 'walkthrough'
+              ? `${walkStepIdx + 1} / 3`
+              : `${DIFFICULTY_META[lesson.tier].label} drill`}
           </span>
         </div>
 
         <button
           type="button"
-          className="top-bar-btn"
-          onClick={onOpenSettings}
-          aria-label="Theme and display settings"
-        >
-          <PaletteIcon className="top-bar-icon" />
-        </button>
-      </header>
-
-      {/* Mode Switcher: Walkthrough vs Practice Drill */}
-      <div className="lesson-mode-bar">
-        <div className="segmented-control segmented-control--two">
-          <button
-            type="button"
-            className={`seg-btn ${mode === 'walkthrough' ? 'seg-btn--active' : ''}`}
-            onClick={() => {
+          className="lesson-mode-pill"
+          onClick={() => {
+            if (mode === 'walkthrough') {
+              setMode('drill');
+              startFreshDrill();
+            } else {
               setMode('walkthrough');
               setWalkStepIdx(0);
               setWalkApplied(false);
-            }}
-          >
-            Walkthrough
-          </button>
-          <button
-            type="button"
-            className={`seg-btn ${mode === 'drill' ? 'seg-btn--active' : ''}`}
-            onClick={() => {
-              setMode('drill');
-              startFreshDrill();
-            }}
-          >
-            Practice Drill
-          </button>
-        </div>
-      </div>
+            }
+          }}
+        >
+          {mode === 'walkthrough' ? 'Drill' : 'Guide'}
+        </button>
+      </header>
 
-      <main className="lesson-scroll">
-        {/* Live 9x9 Interactive Demonstration / Drill Board */}
+      <main className="lesson-stage">
+        {/* Focused 9x9 Demonstration / Drill Board */}
         {session && (
           <div className="lesson-board-wrap">
             <LessonBoard
@@ -359,10 +440,12 @@ export function AcademyView({
               cands={session.cands}
               step={step}
               revealLevel={mode === 'walkthrough' ? walkRevealLevel : drillReveal}
+              focusOnly={!showAllNotes}
               applied={mode === 'walkthrough' ? walkApplied : false}
               highlightedDigit={mode === 'drill' ? drillHighlightDigit : null}
               selectedCell={mode === 'drill' ? drillSelectedCell : null}
               foundKeys={mode === 'drill' ? foundKeys : undefined}
+              isPlacementDrill={isPlacementStep}
               settings={settings}
               onCellTap={(cell) => {
                 if (mode !== 'drill') return;
@@ -370,243 +453,204 @@ export function AcademyView({
                 if (val !== 0) {
                   setDrillHighlightDigit((prev) => (prev === val ? null : val));
                   setDrillSelectedCell(null);
-                } else {
-                  setDrillSelectedCell((prev) => (prev === cell ? null : cell));
+                  return;
                 }
+                // One-tap answer on single-digit drills!
+                if (singleDigitTarget !== null && !drillPassed) {
+                  handleDrillAnswer(cell, singleDigitTarget);
+                  return;
+                }
+                setDrillSelectedCell((prev) => (prev === cell ? null : cell));
               }}
             />
           </div>
         )}
 
+        {/* Quiet board utility bar: Focus vs All Notes (+ Preview After on step 3) */}
+        <div className="lesson-micro-bar">
+          <button
+            type="button"
+            className={`micro-pill ${showAllNotes ? 'micro-pill--on' : ''}`}
+            onClick={() => setShowAllNotes((v) => !v)}
+          >
+            {showAllNotes ? 'All notes: On' : 'All notes'}
+          </button>
+
+          {mode === 'walkthrough' && walkStepIdx === 2 && (
+            <button
+              type="button"
+              className={`micro-pill ${walkApplied ? 'micro-pill--on' : ''}`}
+              onClick={() => setWalkApplied((a) => !a)}
+            >
+              {walkApplied ? 'After' : 'Before'}
+            </button>
+          )}
+
+          {mode === 'walkthrough' && (
+            <button
+              type="button"
+              className={`micro-pill ${showTipDrawer ? 'micro-pill--on' : ''}`}
+              onClick={() => setShowTipDrawer((v) => !v)}
+            >
+              Spotting tip
+            </button>
+          )}
+        </div>
+
         {/* ===============================================================
-            WALKTHROUGH CONTROLS & EXPLANATION
+            WALKTHROUGH: ONE THOUGHT + ONE ACTION (NO SCROLLING!)
             =============================================================== */}
         {mode === 'walkthrough' && session && (
-          <div className="lesson-panel">
-            <div className="walk-stepper">
-              {[0, 1, 2].map((idx) => (
-                <button
-                  key={idx}
-                  type="button"
-                  className={`walk-pill ${walkStepIdx === idx ? 'walk-pill--active' : ''}`}
-                  onClick={() => {
-                    setWalkStepIdx(idx as 0 | 1 | 2);
-                    if (idx < 2) setWalkApplied(false);
-                  }}
-                >
-                  {idx === 0 ? '1. Spot It' : idx === 1 ? '2. Logic' : '3. Result'}
-                </button>
-              ))}
-            </div>
-
-            <div className="walk-card">
-              <div className="walk-card__head">
-                <span className="walk-card__label">{activeWalkStage.label}</span>
-                {walkStepIdx === 2 && (
-                  <button
-                    type="button"
-                    className={`mini-toggle-btn ${walkApplied ? 'mini-toggle-btn--on' : ''}`}
-                    onClick={() => setWalkApplied((a) => !a)}
-                  >
-                    {walkApplied ? 'Showing After' : 'Preview After'}
-                  </button>
+          <div className="coach-box">
+            {showTipDrawer ? (
+              <p className="coach-box__text">{lesson.spotFastTip}</p>
+            ) : (
+              <>
+                <p className="coach-box__text">{activeWalkStage.text}</p>
+                {walkStepIdx === 1 && step?.visual?.forcingTrace && step.visual.forcingTrace.length > 0 && (
+                  <div className="forcing-trace-chips">
+                    {step.visual.forcingTrace.slice(0, 4).map((line, i) => (
+                      <span key={i} className="trace-chip">
+                        {line}
+                      </span>
+                    ))}
+                  </div>
                 )}
-              </div>
-              <p className="walk-card__text">{activeWalkStage.text}</p>
+              </>
+            )}
 
-              {/* Proof Legend */}
-              <div className="proof-legend">
-                <span className="legend-item">
-                  <span className="legend-line legend-line--strong" /> Strong link
-                </span>
-                <span className="legend-item">
-                  <span className="legend-line legend-line--weak" /> Weak link
-                </span>
-                <span className="legend-item">
-                  <span className="legend-dot legend-dot--elim" /> Eliminated
-                </span>
-              </div>
-            </div>
-
-            <div className="coach-tip-card">
-              <div className="coach-tip-title">How to spot {lesson.shortTitle} fast</div>
-              <p className="coach-tip-body">{lesson.spotFastTip}</p>
-            </div>
-
-            <div className="lesson-actions-row">
-              <button
-                type="button"
-                className="primary-btn"
-                onClick={() => {
-                  setMode('drill');
-                  startFreshDrill();
-                }}
-              >
-                Try Practice Drill →
-              </button>
-            </div>
-
-            <div className="lesson-secondary-row">
-              {snapshots.length > 1 && (
+            <div className="coach-box__controls">
+              {walkStepIdx > 0 && (
                 <button
                   type="button"
-                  className="secondary-btn"
+                  className="coach-back-btn"
                   onClick={() => {
-                    setSampleIndex((i) => (i + 1) % snapshots.length);
-                    setWalkStepIdx(0);
+                    setShowTipDrawer(false);
                     setWalkApplied(false);
+                    setWalkStepIdx((i) => Math.max(0, i - 1) as 0 | 1 | 2);
                   }}
                 >
-                  Another Example ({(sampleIndex % snapshots.length) + 1}/{snapshots.length})
+                  ‹ Back
                 </button>
               )}
+
               <button
                 type="button"
-                className="secondary-btn"
-                onClick={() =>
-                  onPlayTechniquePuzzle(
-                    session.sourcePuzzle,
-                    session.sourceSolution,
-                    lesson.shortTitle
-                  )
-                }
+                className="primary-btn coach-primary-btn"
+                onClick={() => {
+                  setShowTipDrawer(false);
+                  if (walkStepIdx < 2) {
+                    setWalkStepIdx((i) => (i + 1) as 0 | 1 | 2);
+                  } else {
+                    setMode('drill');
+                    startFreshDrill();
+                  }
+                }}
               >
-                Play Full Puzzle
+                {nextActionLabel}
               </button>
             </div>
+
+            {walkStepIdx === 2 && (
+              <div className="coach-footer-links">
+                {snapshots.length > 1 && (
+                  <button
+                    type="button"
+                    className="text-link-btn"
+                    onClick={() => {
+                      setSampleIndex((i) => (i + 1) % snapshots.length);
+                      setWalkStepIdx(0);
+                      setWalkApplied(false);
+                    }}
+                  >
+                    Another example
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="text-link-btn"
+                  onClick={() =>
+                    onPlayTechniquePuzzle(
+                      session.sourcePuzzle,
+                      session.sourceSolution,
+                      lesson.shortTitle
+                    )
+                  }
+                >
+                  Play full puzzle
+                </button>
+              </div>
+            )}
           </div>
         )}
 
         {/* ===============================================================
-            INTERACTIVE PRACTICE DRILL CONTROLS
+            PRACTICE DRILL: FAST, DIRECT, REWARDING
             =============================================================== */}
         {mode === 'drill' && session && (
-          <div className="lesson-panel">
-            {/* Compact 1-9 highlight strip (uses Slate Sudoku's elimination shading!) */}
-            <div className="digit-filter-strip" role="group" aria-label="Highlight digit filter">
-              {[1, 2, 3, 4, 5, 6, 7, 8, 9].map((d) => (
-                <button
-                  key={d}
-                  type="button"
-                  className={`filter-digit-btn ${drillHighlightDigit === d ? 'filter-digit-btn--active' : ''}`}
-                  onClick={() => setDrillHighlightDigit((prev) => (prev === d ? null : d))}
-                >
-                  {d}
-                </button>
-              ))}
-            </div>
-
-            {/* Prompt & Selected Cell Candidate Picker */}
-            <div className="drill-box">
-              <div className="drill-box__header">
-                <span className="drill-box__goal">
-                  {drillCompleted
-                    ? `Drill Cleared • ${lesson.shortTitle}`
-                    : isPlacementStep
-                    ? `Find the ${lesson.shortTitle} placement (${foundKeys.size}/${requiredToPass})`
-                    : `Find the ${lesson.shortTitle} elimination (${foundKeys.size}/${requiredToPass})`}
-                </span>
-              </div>
-
-              {!drillCompleted && (
-                <>
-                  {drillSelectedCell !== null && selectedCellCands.length > 0 ? (
-                    <div className="drill-picker">
-                      <span className="drill-picker__label">
-                        {isPlacementStep ? 'Place in' : 'Eliminate from'} {cellLabel(drillSelectedCell)}:
-                      </span>
-                      <div className="drill-picker__btns">
-                        {selectedCellCands.map((d) => {
-                          const alreadyFound = foundKeys.has(`${drillSelectedCell}:${d}`);
-                          return (
-                            <button
-                              key={d}
-                              type="button"
-                              className={`drill-cand-btn ${alreadyFound ? 'drill-cand-btn--done' : ''}`}
-                              disabled={alreadyFound}
-                              onClick={() => handleDrillCandidatePick(drillSelectedCell, d)}
-                            >
-                              {d}
-                            </button>
-                          );
-                        })}
-                      </div>
+          <div className="coach-box">
+            {!drillPassed ? (
+              <>
+                {singleDigitTarget !== null ? (
+                  <p className="coach-box__text">
+                    {isPlacementStep ? (
+                      <>
+                        Tap the square where <strong>{singleDigitTarget}</strong> must go.
+                      </>
+                    ) : (
+                      <>
+                        Tap a square where <strong>{singleDigitTarget}</strong> can be removed.
+                      </>
+                    )}
+                  </p>
+                ) : drillSelectedCell !== null && selectedCellCands.length > 0 ? (
+                  <div className="drill-picker">
+                    <span className="drill-picker__label">
+                      {isPlacementStep ? 'Place in' : 'Remove from'} {cellLabel(drillSelectedCell)}:
+                    </span>
+                    <div className="drill-picker__btns">
+                      {selectedCellCands.map((d) => (
+                        <button
+                          key={d}
+                          type="button"
+                          className="drill-cand-btn"
+                          onClick={() => handleDrillAnswer(drillSelectedCell, d)}
+                        >
+                          {d}
+                        </button>
+                      ))}
                     </div>
-                  ) : (
-                    <p className="drill-instruction">
-                      Tap a digit above to scan with elimination shading, then tap an open cell on the board to pick the candidate this <strong>{lesson.shortTitle}</strong> {isPlacementStep ? 'places' : 'eliminates'}.
-                    </p>
-                  )}
-                </>
-              )}
-
-              {drillFeedback && (
-                <div className={`drill-feedback drill-feedback--${drillFeedback.kind}`}>
-                  {drillFeedback.text}
-                </div>
-              )}
-            </div>
-
-            {!drillCompleted ? (
-              <div className="drill-assist-row">
-                {step?.digit && (
-                  <button
-                    type="button"
-                    className="assist-btn"
-                    onClick={() => {
-                      setDrillHighlightDigit(step.digit!);
-                      setDrillFeedback({
-                        kind: 'info',
-                        text: `Hint: Focus on digit ${step.digit}.`,
-                      });
-                    }}
-                  >
-                    Highlight Digit
-                  </button>
+                  </div>
+                ) : (
+                  <p className="coach-box__text">
+                    Tap an open square affected by this <strong>{lesson.shortTitle}</strong> to pick the candidate.
+                  </p>
                 )}
-                <button
-                  type="button"
-                  className="assist-btn"
-                  onClick={() => {
-                    setDrillReveal(2);
-                    setDrillHighlightDigit(null);
-                    setDrillFeedback({
-                      kind: 'info',
-                      text: step?.nudge ?? 'Pattern highlighted — now spot the elimination target!',
-                    });
-                  }}
-                >
-                  Show Pattern
-                </button>
-                <button
-                  type="button"
-                  className="assist-btn"
-                  onClick={() => {
-                    setDrillReveal(3);
-                    setDrillHighlightDigit(null);
-                    setDrillFeedback({
-                      kind: 'info',
-                      text: step?.description ?? '',
-                    });
-                  }}
-                >
-                  Reveal Answer
-                </button>
-              </div>
-            ) : (
-              <div className="drill-done-actions">
-                <button type="button" className="primary-btn" onClick={startFreshDrill}>
-                  Fresh Rotated Drill →
-                </button>
-                <div className="lesson-secondary-row">
+
+                {drillFeedback && (
+                  <div className={`drill-feedback drill-feedback--${drillFeedback.kind}`}>
+                    {drillFeedback.text}
+                  </div>
+                )}
+
+                <div className="coach-box__controls">
                   <button
                     type="button"
                     className="secondary-btn"
-                    onClick={() =>
-                      onPlayTechniquePuzzle(session.sourcePuzzle, session.solution, lesson.shortTitle)
-                    }
+                    onClick={handleProgressiveDrillHint}
                   >
-                    Play Full Puzzle
+                    {drillReveal === 0 ? 'Hint: Show pattern' : 'Reveal answer'}
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                {drillFeedback && (
+                  <div className="drill-feedback drill-feedback--ok">{drillFeedback.text}</div>
+                )}
+                <div className="coach-box__controls">
+                  <button type="button" className="primary-btn" onClick={startFreshDrill}>
+                    Another one →
                   </button>
                   {nextLesson && (
                     <button
@@ -614,11 +658,26 @@ export function AcademyView({
                       className="secondary-btn"
                       onClick={() => resetForLesson(nextLesson.id, 'walkthrough')}
                     >
-                      Next: {nextLesson.shortTitle} →
+                      Next: {nextLesson.shortTitle}
                     </button>
                   )}
                 </div>
-              </div>
+                <div className="coach-footer-links">
+                  <button
+                    type="button"
+                    className="text-link-btn"
+                    onClick={() =>
+                      onPlayTechniquePuzzle(
+                        session.sourcePuzzle,
+                        session.sourceSolution,
+                        lesson.shortTitle
+                      )
+                    }
+                  >
+                    Play a full puzzle with {lesson.shortTitle}
+                  </button>
+                </div>
+              </>
             )}
           </div>
         )}

@@ -129,7 +129,7 @@ export interface CandidateHighlight {
 export interface VisualLink {
   fromCell: number;
   toCell: number;
-  kind: 'strong' | 'weak' | 'wing' | 'fish';
+  kind: 'strong' | 'weak' | 'wing' | 'fish' | 'group';
   digit?: number;
 }
 
@@ -145,10 +145,18 @@ export interface WalkthroughStage {
 }
 
 export interface StepVisual {
+  /** Cells that form the logical pattern (shown before revealing the answer). */
+  evidenceCells?: number[];
+  /** Secondary pattern cells (e.g. base or box bridge — never pure elimination targets). */
+  supportCells?: number[];
+  /** Target cells affected by placements or eliminations (revealed only at the final stage). */
+  resultCells?: number[];
   candidateHighlights?: CandidateHighlight[];
   links?: VisualLink[];
   unitHighlights?: UnitHighlight[];
   walkthrough?: WalkthroughStage[];
+  /** Concrete step-by-step deduction trace for forcing chains. */
+  forcingTrace?: string[];
 }
 
 export interface SolveStep {

@@ -1,19 +1,25 @@
 import { DIFFICULTY_ORDER, type DifficultyTier } from '../engine/types';
 import {
   DEFAULT_SETTINGS,
+  type AcademyProgress,
   type ActiveGame,
   type GameSettings,
+  type GameSlot,
   type StatsMap,
   type TierStats,
 } from '../types/game';
 
 const KEYS = {
-  settings: 'slate-sudoku:settings:v1',
-  activeGame: 'slate-sudoku:active-game:v1',
+  settings: 'slate-sudoku:settings:v2',
+  settingsLegacy: 'slate-sudoku:settings:v1',
+  mainGame: 'slate-sudoku:active-game:v1',
+  dailyGame: 'slate-sudoku:daily-game:v1',
   stats: 'slate-sudoku:stats:v1',
   dailyDone: 'slate-sudoku:daily-done:v1',
   usedBank: 'slate-sudoku:used-bank:v1',
-  academyMastered: 'slate-sudoku:academy-mastered:v1',
+  lastTier: 'slate-sudoku:last-tier:v1',
+  academyProgress: 'slate-sudoku:academy-progress:v2',
+  academyMasteredLegacy: 'slate-sudoku:academy-mastered:v1',
 } as const;
 
 function emptyTierStats(): TierStats {
@@ -49,42 +55,89 @@ function safeWrite(key: string, value: unknown): void {
   try {
     localStorage.setItem(key, JSON.stringify(value));
   } catch {
-    // Ignore storage quota errors cleanly
+    // Ignore quota errors cleanly
+  }
+}
+
+function safeRemove(key: string): void {
+  try {
+    localStorage.removeItem(key);
+  } catch {
+    // Ignore storage errors
   }
 }
 
 export function loadSettings(): GameSettings {
-  const saved = safeRead<Partial<GameSettings>>(KEYS.settings, {});
-  return { ...DEFAULT_SETTINGS, ...saved };
+  const v2 = safeRead<Partial<GameSettings> | null>(KEYS.settings, null);
+  if (v2) return { ...DEFAULT_SETTINGS, ...v2 };
+  // Gentle migration from v1 settings
+  const v1 = safeRead<Record<string, unknown> | null>(KEYS.settingsLegacy, null);
+  if (v1) {
+    return {
+      ...DEFAULT_SETTINGS,
+      themeId: (v1.themeId as GameSettings['themeId']) ?? DEFAULT_SETTINGS.themeId,
+      autoClearNotes: typeof v1.autoClearNotes === 'boolean' ? v1.autoClearNotes : DEFAULT_SETTINGS.autoClearNotes,
+      showConflicts: typeof v1.showConflicts === 'boolean' ? v1.showConflicts : DEFAULT_SETTINGS.showConflicts,
+      checkMistakes: typeof v1.checkMistakes === 'boolean' ? v1.checkMistakes : DEFAULT_SETTINGS.checkMistakes,
+      showTimer: typeof v1.showTimer === 'boolean' ? v1.showTimer : DEFAULT_SETTINGS.showTimer,
+      tapToLockDigit: typeof v1.digitFirstLock === 'boolean' ? v1.digitFirstLock : DEFAULT_SETTINGS.tapToLockDigit,
+    };
+  }
+  return { ...DEFAULT_SETTINGS };
 }
 
 export function saveSettings(settings: GameSettings): void {
   safeWrite(KEYS.settings, settings);
 }
 
-export function loadActiveGame(): ActiveGame | null {
-  const saved = safeRead<ActiveGame | null>(KEYS.activeGame, null);
-  if (!saved || !Array.isArray(saved.values) || saved.values.length !== 81) {
-    return null;
-  }
-  return saved;
+function hydrateGame(raw: ActiveGame | null, fallbackSlot: GameSlot): ActiveGame | null {
+  if (!raw || !Array.isArray(raw.values) || raw.values.length !== 81) return null;
+  if (raw.completed) return null; // Never auto-reopen an already-completed game!
+  return {
+    ...raw,
+    slot: raw.slot ?? fallbackSlot,
+    provenElims:
+      Array.isArray(raw.provenElims) && raw.provenElims.length === 81
+        ? raw.provenElims
+        : new Array<number>(81).fill(0),
+    undoStack: Array.isArray(raw.undoStack)
+      ? raw.undoStack.map((snap) => ({
+          values: snap.values,
+          notes: snap.notes,
+          provenElims:
+            Array.isArray(snap.provenElims) && snap.provenElims.length === 81
+              ? snap.provenElims
+              : new Array<number>(81).fill(0),
+        }))
+      : [],
+  };
 }
 
-export function saveActiveGame(game: ActiveGame | null): void {
-  if (!game) {
-    try {
-      localStorage.removeItem(KEYS.activeGame);
-    } catch {
-      // ignore
-    }
+export function loadSavedGame(slot: 'main' | 'daily' = 'main'): ActiveGame | null {
+  const key = slot === 'daily' ? KEYS.dailyGame : KEYS.mainGame;
+  const saved = safeRead<ActiveGame | null>(key, null);
+  return hydrateGame(saved, slot);
+}
+
+export function saveGameSlot(game: ActiveGame | null, slot: 'main' | 'daily' = 'main'): void {
+  const key = slot === 'daily' ? KEYS.dailyGame : KEYS.mainGame;
+  if (!game || game.completed) {
+    safeRemove(key);
     return;
   }
-  // Cap persisted undo stack to 60 steps to keep localStorage lightweight
   const trimmed: ActiveGame = {
     ...game,
     undoStack: game.undoStack.slice(-60),
   };
-  safeWrite(KEYS.activeGame, trimmed);
+  safeWrite(key, trimmed);
+}
+
+export function loadLastDifficulty(): DifficultyTier | null {
+  return safeRead<DifficultyTier | null>(KEYS.lastTier, null);
+}
+
+export function saveLastDifficulty(tier: DifficultyTier): void {
+  safeWrite(KEYS.lastTier, tier);
 }
 
 export function loadStats(): StatsMap {
@@ -129,15 +182,29 @@ export function recordUsedBankIndex(tier: DifficultyTier, seedLabel?: string): v
   safeWrite(KEYS.usedBank, map);
 }
 
-export function loadMasteredLessons(): string[] {
-  return safeRead<string[]>(KEYS.academyMastered, []);
+export function loadAcademyProgress(): AcademyProgress {
+  const saved = safeRead<AcademyProgress | null>(KEYS.academyProgress, null);
+  if (saved && saved.unaidedCounts && Array.isArray(saved.mastered)) {
+    return saved;
+  }
+  const legacy = safeRead<string[]>(KEYS.academyMasteredLegacy, []);
+  const counts: Record<string, number> = {};
+  for (const id of legacy) counts[id] = 2;
+  return { unaidedCounts: counts, mastered: legacy };
 }
 
-export function markLessonMastered(techniqueId: string): string[] {
-  const set = new Set(loadMasteredLessons());
-  set.add(techniqueId);
-  const next = [...set];
-  safeWrite(KEYS.academyMastered, next);
+export function recordUnaidedDrillSuccess(techniqueId: string): AcademyProgress {
+  const cur = loadAcademyProgress();
+  const nextCount = (cur.unaidedCounts[techniqueId] ?? 0) + 1;
+  const nextCounts = { ...cur.unaidedCounts, [techniqueId]: nextCount };
+  const masteredSet = new Set(cur.mastered);
+  if (nextCount >= 2) {
+    masteredSet.add(techniqueId);
+  }
+  const next: AcademyProgress = {
+    unaidedCounts: nextCounts,
+    mastered: [...masteredSet],
+  };
+  safeWrite(KEYS.academyProgress, next);
   return next;
 }
-

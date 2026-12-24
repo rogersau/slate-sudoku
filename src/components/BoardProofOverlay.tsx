@@ -36,6 +36,15 @@ export function BoardProofOverlay({ links, snapToDigit = true }: BoardProofOverl
         const dist = Math.hypot(dx, dy);
         if (dist < 1) return null;
 
+        if (link.kind === 'group') {
+          // Soft translucent capsule rail grouping 2-3 pointing/claiming positions (not a pairwise strong link!)
+          return (
+            <g key={idx} className="proof-link proof-link--group">
+              <line x1={x1Raw} y1={y1Raw} x2={x2Raw} y2={y2Raw} />
+            </g>
+          );
+        }
+
         const trim = snapToDigit && link.digit ? 14 : 20;
         const t = Math.min(0.4, trim / dist);
         const x1 = x1Raw + dx * t;

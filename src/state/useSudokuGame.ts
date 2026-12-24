@@ -18,19 +18,29 @@ import {
   type TechniqueId,
 } from '../engine';
 import { applyThemeToDocument } from '../themes';
-import type { ActiveGame, ActiveHint, GameSettings, StatsMap } from '../types/game';
+import type {
+  AcademyProgress,
+  ActiveGame,
+  ActiveHint,
+  GameSettings,
+  GameSlot,
+  InteractionState,
+  StatsMap,
+} from '../types/game';
 import type { WorkerPayload, WorkerRequest, WorkerResponse } from '../workers/generator.worker';
 import {
-  loadActiveGame,
+  loadAcademyProgress,
   loadDailyCompleted,
-  loadMasteredLessons,
+  loadLastDifficulty,
+  loadSavedGame,
   loadSettings,
   loadStats,
   loadUsedBankIndices,
   markDailyCompleted,
-  markLessonMastered,
+  recordUnaidedDrillSuccess,
   recordUsedBankIndex,
-  saveActiveGame,
+  saveGameSlot,
+  saveLastDifficulty,
   saveSettings,
   saveStats,
 } from './storage';
@@ -45,13 +55,15 @@ export function getTodayDateString(): string {
   return `${y}-${m}-${d}`;
 }
 
-function buildActiveGame(gen: GeneratedPuzzle): ActiveGame {
+function buildActiveGame(gen: GeneratedPuzzle, slot: GameSlot): ActiveGame {
   const values = Array.from({ length: 81 }, (_, i) => Number(gen.puzzle[i] ?? '0'));
   const given = values.map((v) => v !== 0);
   const notes = new Array<number>(81).fill(0);
+  const provenElims = new Array<number>(81).fill(0);
 
   return {
     id: gen.id,
+    slot,
     puzzle: gen.puzzle,
     solution: gen.solution,
     tier: gen.tier,
@@ -61,6 +73,7 @@ function buildActiveGame(gen: GeneratedPuzzle): ActiveGame {
     given,
     values,
     notes,
+    provenElims,
     elapsedSeconds: 0,
     hintsUsed: 0,
     mistakes: 0,
@@ -69,18 +82,33 @@ function buildActiveGame(gen: GeneratedPuzzle): ActiveGame {
   };
 }
 
-export function useSudokuGame() {
+function isBoardCompleteAndCorrect(values: number[], solution: string): boolean {
+  for (let i = 0; i < 81; i++) {
+    if (String(values[i]) !== solution[i]) return false;
+  }
+  return true;
+}
+
+export function useSudokuGame(suspendHotkeys = false) {
   const [settings, setSettings] = useState<GameSettings>(() => loadSettings());
   const [stats, setStats] = useState<StatsMap>(() => loadStats());
   const [dailyCompleted, setDailyCompleted] = useState<string[]>(() => loadDailyCompleted());
-  const [masteredLessons, setMasteredLessons] = useState<string[]>(() => loadMasteredLessons());
-  const [academyLessonId, setAcademyLessonId] = useState<TechniqueId | null>(null);
-  const [game, setGame] = useState<ActiveGame | null>(() => loadActiveGame());
-  const [screen, setScreen] = useState<ScreenView>(() => (loadActiveGame() ? 'game' : 'home'));
+  const [academyProgress, setAcademyProgress] = useState<AcademyProgress>(() => loadAcademyProgress());
+  const [lastDifficulty, setLastDifficulty] = useState<DifficultyTier | null>(() => loadLastDifficulty());
 
-  const [selectedCell, setSelectedCell] = useState<number | null>(null);
-  const [highlightedDigit, setHighlightedDigit] = useState<number | null>(null);
-  const [lockedTool, setLockedTool] = useState<number | 'erase' | null>(null);
+  // Keep independent slots so Daily / Academy Practice never overwrite an unfinished main game!
+  const [savedMainGame, setSavedMainGame] = useState<ActiveGame | null>(() => loadSavedGame('main'));
+  const [savedDailyGame, setSavedDailyGame] = useState<ActiveGame | null>(() => {
+    const d = loadSavedGame('daily');
+    return d && d.id === `daily-${getTodayDateString()}` ? d : null;
+  });
+
+  const [game, setGame] = useState<ActiveGame | null>(() => loadSavedGame('main'));
+  const [screen, setScreen] = useState<ScreenView>(() => (loadSavedGame('main') ? 'game' : 'home'));
+  const [academyLessonId, setAcademyLessonId] = useState<TechniqueId | null>(null);
+
+  // Single explicit source of truth for board/keypad interaction!
+  const [interaction, setInteraction] = useState<InteractionState>({ kind: 'idle' });
   const [pencilMode, setPencilMode] = useState(false);
   const [paused, setPaused] = useState(false);
   const [generatingTier, setGeneratingTier] = useState<DifficultyTier | 'daily' | null>(null);
@@ -89,37 +117,28 @@ export function useSudokuGame() {
 
   const workerRef = useRef<Worker | null>(null);
   const reqIdRef = useRef(0);
-  const pendingResolvers = useRef(new Map<number, (puzzle: GeneratedPuzzle) => void>());
+  const latestGenTokenRef = useRef(0);
+  const recordedWinIdsRef = useRef(new Set<string>());
+  const gameRef = useRef<ActiveGame | null>(game);
+  gameRef.current = game;
 
-  // Apply theme CSS variables whenever theme changes
-  useEffect(() => {
-    applyThemeToDocument(settings.themeId);
-    saveSettings(settings);
-  }, [settings]);
+  const pendingRequests = useRef(
+    new Map<number, { resolve: (puzzle: GeneratedPuzzle) => void; reject: (err: Error) => void }>()
+  );
 
-  // Setup Web Worker for non-blocking generation
-  useEffect(() => {
-    try {
-      const worker = new Worker(new URL('../workers/generator.worker.ts', import.meta.url), {
-        type: 'module',
-      });
-      worker.onmessage = (event: MessageEvent<WorkerResponse>) => {
-        const resp = event.data;
-        const resolver = pendingResolvers.current.get(resp.id);
-        if (resolver && resp.ok) {
-          pendingResolvers.current.delete(resp.id);
-          resolver(resp.puzzle);
-        }
-      };
-      workerRef.current = worker;
-      return () => {
-        worker.terminate();
-        workerRef.current = null;
-      };
-    } catch {
-      return undefined;
+  // Derived selection / highlight / lock state — never drift!
+  const selectedCell = interaction.kind === 'cell' ? interaction.cell : null;
+  const lockedDigit = interaction.kind === 'locked' ? interaction.digit : null;
+  const highlightedDigit = useMemo(() => {
+    if (interaction.kind === 'inspect' || interaction.kind === 'locked') {
+      return interaction.digit;
     }
-  }, []);
+    if (interaction.kind === 'cell' && game) {
+      const val = game.values[interaction.cell] ?? 0;
+      return val !== 0 ? val : null;
+    }
+    return null;
+  }, [game, interaction]);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -131,19 +150,128 @@ export function useSudokuGame() {
     return () => window.clearTimeout(t);
   }, [toast]);
 
-  // Persist active game cleanly
+  // Apply theme & persist settings
   useEffect(() => {
-    saveActiveGame(game);
-  }, [game]);
+    applyThemeToDocument(settings.themeId);
+    saveSettings(settings);
+  }, [settings]);
 
-  // Timer tick (pauses cleanly on home screen, when paused, when tab hidden, or when solved)
+  // Setup Web Worker with proper error rejection & cleanup
   useEffect(() => {
-    if (screen !== 'game' || !game || game.completed || paused) return;
+    try {
+      const worker = new Worker(new URL('../workers/generator.worker.ts', import.meta.url), {
+        type: 'module',
+      });
+      worker.onmessage = (event: MessageEvent<WorkerResponse>) => {
+        const resp = event.data;
+        const entry = pendingRequests.current.get(resp.id);
+        if (!entry) return;
+        pendingRequests.current.delete(resp.id);
+        if (resp.ok) entry.resolve(resp.puzzle);
+        else entry.reject(new Error(resp.error || 'Puzzle generation failed'));
+      };
+      worker.onerror = (err) => {
+        for (const [, entry] of pendingRequests.current) {
+          entry.reject(new Error(err.message || 'Generator worker error'));
+        }
+        pendingRequests.current.clear();
+      };
+      workerRef.current = worker;
+      return () => {
+        for (const [, entry] of pendingRequests.current) {
+          entry.reject(new Error('Generator worker stopped'));
+        }
+        pendingRequests.current.clear();
+        worker.terminate();
+        workerRef.current = null;
+      };
+    } catch {
+      return undefined;
+    }
+  }, []);
 
-    const handleVisibility = () => {
-      if (document.hidden) setPaused(true);
+  // Persist current game slot immediately on board edits (not every 1s clock tick!)
+  const persistCurrentSlot = useCallback((g: ActiveGame | null) => {
+    if (!g) return;
+    if (g.slot === 'main') {
+      setSavedMainGame(g.completed ? null : g);
+      saveGameSlot(g.completed ? null : g, 'main');
+    } else if (g.slot === 'daily') {
+      setSavedDailyGame(g.completed ? null : g);
+      saveGameSlot(g.completed ? null : g, 'daily');
+    }
+  }, []);
+
+  // Persist whenever board content / completion / undo length changes
+  useEffect(() => {
+    if (!game) return;
+    persistCurrentSlot(game);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [game?.id, game?.values, game?.notes, game?.provenElims, game?.completed, game?.hintsUsed]);
+
+  // Checkpoint elapsed time every 10s + on pagehide/visibilitychange
+  useEffect(() => {
+    if (!game || game.completed) return;
+    if (game.elapsedSeconds > 0 && game.elapsedSeconds % 10 === 0) {
+      persistCurrentSlot(game);
+    }
+  }, [game?.elapsedSeconds, game?.completed, persistCurrentSlot]);
+
+  useEffect(() => {
+    const flush = () => {
+      if (gameRef.current) persistCurrentSlot(gameRef.current);
     };
-    document.addEventListener('visibilitychange', handleVisibility);
+    const onVis = () => {
+      if (document.hidden) {
+        flush();
+        setPaused(true);
+      }
+    };
+    window.addEventListener('pagehide', flush);
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      window.removeEventListener('pagehide', flush);
+      document.removeEventListener('visibilitychange', onVis);
+    };
+  }, [persistCurrentSlot]);
+
+  // Idempotent win completion side-effect (StrictMode safe — completely outside state updaters!)
+  useEffect(() => {
+    if (!game || !game.completed) return;
+    if (recordedWinIdsRef.current.has(game.id)) return;
+    recordedWinIdsRef.current.add(game.id);
+
+    setStats((prev) => {
+      const cur = prev[game.tier];
+      const nextStreak = cur.currentStreak + 1;
+      const bestSeconds =
+        cur.bestSeconds === null
+          ? game.elapsedSeconds
+          : Math.min(cur.bestSeconds, game.elapsedSeconds);
+      const updated: StatsMap = {
+        ...prev,
+        [game.tier]: {
+          ...cur,
+          won: cur.won + 1,
+          bestSeconds,
+          totalSeconds: cur.totalSeconds + game.elapsedSeconds,
+          currentStreak: nextStreak,
+          bestStreak: Math.max(cur.bestStreak, nextStreak),
+        },
+      };
+      saveStats(updated);
+      return updated;
+    });
+
+    if (game.source === 'daily' && game.id.startsWith('daily-')) {
+      const dateStr = game.id.slice(6);
+      setDailyCompleted(markDailyCompleted(dateStr));
+    }
+  }, [game?.id, game?.completed, game?.tier, game?.elapsedSeconds, game?.source]);
+
+  // Timer tick (pauses on home/academy, when paused, hidden, modal open, or completed)
+  useEffect(() => {
+    if (screen !== 'game' || !game || game.completed || paused || suspendHotkeys) return;
 
     const interval = window.setInterval(() => {
       if (document.hidden) return;
@@ -153,11 +281,8 @@ export function useSudokuGame() {
       });
     }, 1000);
 
-    return () => {
-      window.clearInterval(interval);
-      document.removeEventListener('visibilitychange', handleVisibility);
-    };
-  }, [screen, game?.id, game?.completed, paused]);
+    return () => window.clearInterval(interval);
+  }, [screen, game?.id, game?.completed, paused, suspendHotkeys]);
 
   const requestPuzzleFromWorker = useCallback(
     (req: WorkerPayload): Promise<GeneratedPuzzle> => {
@@ -169,43 +294,53 @@ export function useSudokuGame() {
             : generatePuzzleForTier(req.tier, { usedBankIndices: req.usedBankIndices })
         );
       }
-      return new Promise((resolve) => {
+      return new Promise((resolve, reject) => {
         const id = ++reqIdRef.current;
-        pendingResolvers.current.set(id, resolve);
+        pendingRequests.current.set(id, { resolve, reject });
         worker.postMessage({ ...req, id } as WorkerRequest);
       });
     },
     []
   );
 
-  const launchGame = useCallback((gen: GeneratedPuzzle) => {
-    recordUsedBankIndex(gen.tier, gen.seedLabel);
-    const nextGame = buildActiveGame(gen);
-    setGame(nextGame);
-    setSelectedCell(null);
-    setHighlightedDigit(null);
-    setLockedTool(null);
-    setPencilMode(false);
-    setPaused(false);
-    setActiveHint(null);
-    setScreen('game');
+  const launchGame = useCallback(
+    (gen: GeneratedPuzzle, slot: GameSlot) => {
+      // Flush current active slot before switching so unfinished main game is never lost!
+      if (gameRef.current) persistCurrentSlot(gameRef.current);
 
-    setStats((prev) => {
-      const tierStat = prev[gen.tier];
-      const next: StatsMap = {
-        ...prev,
-        [gen.tier]: {
-          ...tierStat,
-          played: tierStat.played + 1,
-        },
-      };
-      saveStats(next);
-      return next;
-    });
-  }, []);
+      recordUsedBankIndex(gen.tier, gen.seedLabel);
+      if (slot === 'main') {
+        saveLastDifficulty(gen.tier);
+        setLastDifficulty(gen.tier);
+      }
+
+      const nextGame = buildActiveGame(gen, slot);
+      setGame(nextGame);
+      setInteraction({ kind: 'idle' });
+      setPencilMode(false);
+      setPaused(false);
+      setActiveHint(null);
+      setScreen('game');
+
+      setStats((prev) => {
+        const tierStat = prev[gen.tier];
+        const next: StatsMap = {
+          ...prev,
+          [gen.tier]: {
+            ...tierStat,
+            played: tierStat.played + 1,
+          },
+        };
+        saveStats(next);
+        return next;
+      });
+    },
+    [persistCurrentSlot]
+  );
 
   const startNewGame = useCallback(
     async (tier: DifficultyTier) => {
+      const token = ++latestGenTokenRef.current;
       setGeneratingTier(tier);
       try {
         const usedMap = loadUsedBankIndices();
@@ -214,30 +349,70 @@ export function useSudokuGame() {
           tier,
           usedBankIndices: usedMap[tier] ?? [],
         });
-        launchGame(gen);
+        if (latestGenTokenRef.current !== token) return; // Ignore stale response!
+        launchGame(gen, 'main');
+      } catch {
+        if (latestGenTokenRef.current === token) {
+          showToast('Could not generate puzzle — please try again');
+        }
       } finally {
-        setGeneratingTier(null);
+        if (latestGenTokenRef.current === token) {
+          setGeneratingTier(null);
+        }
       }
     },
-    [launchGame, requestPuzzleFromWorker]
+    [launchGame, requestPuzzleFromWorker, showToast]
   );
 
   const startDailyGame = useCallback(async () => {
+    const today = getTodayDateString();
+    // Resume unfinished daily puzzle cleanly if already started today!
+    if (savedDailyGame && savedDailyGame.id === `daily-${today}` && !savedDailyGame.completed) {
+      if (gameRef.current) persistCurrentSlot(gameRef.current);
+      setGame(savedDailyGame);
+      setInteraction({ kind: 'idle' });
+      setActiveHint(null);
+      setPaused(false);
+      setScreen('game');
+      return;
+    }
+
+    const token = ++latestGenTokenRef.current;
     setGeneratingTier('daily');
     try {
-      const today = getTodayDateString();
       const gen = await requestPuzzleFromWorker({ type: 'daily', dateStr: today });
-      launchGame(gen);
+      if (latestGenTokenRef.current !== token) return;
+      launchGame(gen, 'daily');
+    } catch {
+      if (latestGenTokenRef.current === token) {
+        showToast('Could not load today’s puzzle — please try again');
+      }
     } finally {
-      setGeneratingTier(null);
+      if (latestGenTokenRef.current === token) {
+        setGeneratingTier(null);
+      }
     }
-  }, [launchGame, requestPuzzleFromWorker]);
+  }, [launchGame, persistCurrentSlot, requestPuzzleFromWorker, savedDailyGame, showToast]);
+
+  const resumeMainGame = useCallback(() => {
+    const target =
+      game && game.slot === 'main' && !game.completed
+        ? game
+        : savedMainGame && !savedMainGame.completed
+        ? savedMainGame
+        : null;
+    if (!target) return;
+    setGame(target);
+    setPaused(false);
+    setScreen('game');
+  }, [game, savedMainGame]);
 
   const startImportedGame = useCallback(
     (raw: string): { ok: true } | { ok: false; error: string } => {
       const res = importCustomPuzzle(raw);
       if (!res.ok) return res;
-      launchGame(res.puzzle);
+      // Launch imported puzzle in practice slot so unfinished main game is protected!
+      launchGame(res.puzzle, 'practice');
       return { ok: true };
     },
     [launchGame]
@@ -249,561 +424,37 @@ export function useSudokuGame() {
       const board = parsePuzzleString(transformed.puzzle);
       if (!board) return;
       const grade = gradePuzzle(board, { allowForcingChains: true, verifyUniqueness: false });
-      launchGame({
-        id: `practice-${Date.now().toString(36)}`,
-        puzzle: transformed.puzzle,
-        solution: transformed.solution,
-        tier: grade.tier,
-        grade,
-        source: 'bank',
-        seedLabel: `Practice • ${techniqueLabel}`,
-      });
+      // Practice slot protects any unfinished main game!
+      launchGame(
+        {
+          id: `practice-${Date.now().toString(36)}`,
+          puzzle: transformed.puzzle,
+          solution: transformed.solution,
+          tier: grade.tier,
+          grade,
+          source: 'bank',
+          seedLabel: `Practice • ${techniqueLabel}`,
+        },
+        'practice'
+      );
     },
     [launchGame]
   );
 
   const openAcademy = useCallback((lessonId: TechniqueId | null = null) => {
+    if (gameRef.current) persistCurrentSlot(gameRef.current);
     setAcademyLessonId(lessonId);
     setScreen('academy');
-  }, []);
+  }, [persistCurrentSlot]);
 
-  const recordMasteredLesson = useCallback((techniqueId: TechniqueId) => {
-    setMasteredLessons(markLessonMastered(techniqueId));
+  const recordDrillSuccess = useCallback((techniqueId: TechniqueId, unaided: boolean) => {
+    if (!unaided) return;
+    setAcademyProgress(recordUnaidedDrillSuccess(techniqueId));
   }, []);
 
   const updateSettings = useCallback((patch: Partial<GameSettings>) => {
     setSettings((prev) => ({ ...prev, ...patch }));
   }, []);
-
-  const checkWinAndFinalize = useCallback(
-    (nextGame: ActiveGame): ActiveGame => {
-      for (let i = 0; i < 81; i++) {
-        if (String(nextGame.values[i]) !== nextGame.solution[i]) {
-          return nextGame;
-        }
-      }
-      const completedGame: ActiveGame = { ...nextGame, completed: true };
-
-      setStats((prev) => {
-        const cur = prev[completedGame.tier];
-        const nextStreak = cur.currentStreak + 1;
-        const bestSeconds =
-          cur.bestSeconds === null
-            ? completedGame.elapsedSeconds
-            : Math.min(cur.bestSeconds, completedGame.elapsedSeconds);
-        const updated: StatsMap = {
-          ...prev,
-          [completedGame.tier]: {
-            ...cur,
-            won: cur.won + 1,
-            bestSeconds,
-            totalSeconds: cur.totalSeconds + completedGame.elapsedSeconds,
-            currentStreak: nextStreak,
-            bestStreak: Math.max(cur.bestStreak, nextStreak),
-          },
-        };
-        saveStats(updated);
-        return updated;
-      });
-
-      if (completedGame.source === 'daily' && completedGame.id.startsWith('daily-')) {
-        const dateStr = completedGame.id.slice(6);
-        setDailyCompleted(markDailyCompleted(dateStr));
-      }
-
-      return completedGame;
-    },
-    []
-  );
-
-  const applyValueOrNote = useCallback(
-    (cell: number, digit: number, asNote: boolean) => {
-      setActiveHint(null);
-      setGame((prev) => {
-        if (!prev || prev.completed || prev.given[cell]) return prev;
-
-        const nextValues = [...prev.values];
-        const nextNotes = [...prev.notes];
-        let nextMistakes = prev.mistakes;
-
-        if (asNote) {
-          // If cell currently has a placed number, clear it first or ignore? Ignore notes on filled cell.
-          if (nextValues[cell] !== 0) return prev;
-          const m = bit(digit);
-          nextNotes[cell] = (nextNotes[cell]! ^ m);
-        } else {
-          const sameDigit = nextValues[cell] === digit;
-          nextValues[cell] = sameDigit ? 0 : digit;
-          if (!sameDigit) {
-            nextNotes[cell] = 0;
-            if (settings.autoClearNotes) {
-              const m = bit(digit);
-              for (const peer of PEERS[cell]!) {
-                nextNotes[peer] = nextNotes[peer]! & ~m;
-              }
-            }
-            if (settings.checkMistakes && String(digit) !== prev.solution[cell]) {
-              nextMistakes++;
-            }
-          }
-        }
-
-        const updated: ActiveGame = {
-          ...prev,
-          values: nextValues,
-          notes: nextNotes,
-          mistakes: nextMistakes,
-          undoStack: [
-            ...prev.undoStack.slice(-59),
-            { values: prev.values, notes: prev.notes },
-          ],
-        };
-
-        return checkWinAndFinalize(updated);
-      });
-    },
-    [checkWinAndFinalize, settings.autoClearNotes, settings.checkMistakes]
-  );
-
-  const eraseCell = useCallback((cell: number) => {
-    setActiveHint(null);
-    setGame((prev) => {
-      if (!prev || prev.completed || prev.given[cell]) return prev;
-      if (prev.values[cell] === 0 && prev.notes[cell] === 0) return prev;
-      const nextValues = [...prev.values];
-      const nextNotes = [...prev.notes];
-      if (nextValues[cell] !== 0) {
-        nextValues[cell] = 0;
-      } else {
-        nextNotes[cell] = 0;
-      }
-      return {
-        ...prev,
-        values: nextValues,
-        notes: nextNotes,
-        undoStack: [
-          ...prev.undoStack.slice(-59),
-          { values: prev.values, notes: prev.notes },
-        ],
-      };
-    });
-  }, []);
-
-  const handleCellTap = useCallback(
-    (cell: number) => {
-      if (!game || paused) return;
-
-      const val = game.values[cell]!;
-
-      // Tapping a filled cell (given or placed): highlight that number across the board!
-      if (val !== 0) {
-        if (lockedTool === 'erase' && !game.given[cell]) {
-          eraseCell(cell);
-          return;
-        }
-        // Tapping same selected filled cell again clears highlight cleanly
-        if (selectedCell === cell && highlightedDigit === val && lockedTool === null) {
-          setSelectedCell(null);
-          setHighlightedDigit(null);
-          return;
-        }
-        setSelectedCell(cell);
-        setHighlightedDigit(val);
-        setLockedTool(null);
-        return;
-      }
-
-      // Tapping an EMPTY cell
-      if (lockedTool === 'erase') {
-        eraseCell(cell);
-        return;
-      }
-
-      if (typeof lockedTool === 'number') {
-        applyValueOrNote(cell, lockedTool, pencilMode);
-        setSelectedCell(cell);
-        setHighlightedDigit(lockedTool);
-        return;
-      }
-
-      // Standard cell-first selection
-      if (selectedCell === cell) {
-        setSelectedCell(null);
-        setHighlightedDigit(null);
-      } else {
-        setSelectedCell(cell);
-        setHighlightedDigit(null);
-      }
-    },
-    [applyValueOrNote, eraseCell, game, highlightedDigit, lockedTool, paused, pencilMode, selectedCell]
-  );
-
-  const handleDigitTap = useCallback(
-    (digit: number) => {
-      if (!game || paused) return;
-
-      const selectedIsEditableEmpty =
-        selectedCell !== null &&
-        !game.given[selectedCell] &&
-        game.values[selectedCell] === 0 &&
-        lockedTool === null &&
-        !settings.digitFirstLock;
-
-      if (selectedIsEditableEmpty && selectedCell !== null) {
-        applyValueOrNote(selectedCell, digit, pencilMode);
-        setHighlightedDigit(digit);
-        return;
-      }
-
-      // Digit-first / highlight mode: toggles highlighting & locking this digit
-      if (lockedTool === digit) {
-        setLockedTool(null);
-        setHighlightedDigit(null);
-        setSelectedCell(null);
-      } else if (highlightedDigit === digit && lockedTool === null && selectedCell !== null && game.values[selectedCell] === digit) {
-        // User already highlighted digit via tapping a board cell; tapping same numpad digit locks it for quick placement!
-        setLockedTool(digit);
-        setSelectedCell(null);
-      } else {
-        setLockedTool(digit);
-        setHighlightedDigit(digit);
-        setSelectedCell(null);
-      }
-    },
-    [
-      applyValueOrNote,
-      game,
-      highlightedDigit,
-      lockedTool,
-      paused,
-      pencilMode,
-      selectedCell,
-      settings.digitFirstLock,
-    ]
-  );
-
-  const handleEraseTap = useCallback(() => {
-    if (!game || paused) return;
-
-    if (
-      selectedCell !== null &&
-      !game.given[selectedCell] &&
-      lockedTool === null &&
-      (game.values[selectedCell] !== 0 || game.notes[selectedCell] !== 0)
-    ) {
-      eraseCell(selectedCell);
-      setHighlightedDigit(null);
-      return;
-    }
-
-    if (lockedTool === 'erase') {
-      setLockedTool(null);
-    } else {
-      setLockedTool('erase');
-      setHighlightedDigit(null);
-      setSelectedCell(null);
-    }
-  }, [eraseCell, game, lockedTool, paused, selectedCell]);
-
-  const handleUndo = useCallback(() => {
-    setActiveHint(null);
-    setGame((prev) => {
-      if (!prev || prev.undoStack.length === 0) return prev;
-      const last = prev.undoStack[prev.undoStack.length - 1]!;
-      return {
-        ...prev,
-        values: last.values,
-        notes: last.notes,
-        completed: false,
-        undoStack: prev.undoStack.slice(0, -1),
-      };
-    });
-  }, []);
-
-  const handleRestartPuzzle = useCallback(() => {
-    setActiveHint(null);
-    setSelectedCell(null);
-    setHighlightedDigit(null);
-    setLockedTool(null);
-    setPaused(false);
-    setGame((prev) => {
-      if (!prev) return prev;
-      const values = Array.from({ length: 81 }, (_, i) => Number(prev.puzzle[i] ?? '0'));
-      return {
-        ...prev,
-        values,
-        notes: new Array<number>(81).fill(0),
-        elapsedSeconds: 0,
-        hintsUsed: 0,
-        mistakes: 0,
-        completed: false,
-        undoStack: [],
-      };
-    });
-    showToast('Puzzle restarted');
-  }, [showToast]);
-
-  const handleAutoFillCandidates = useCallback(() => {
-    setActiveHint(null);
-    setGame((prev) => {
-      if (!prev || prev.completed) return prev;
-      const board = Uint8Array.from(prev.values);
-      const cands = computeCandidates(board);
-      const nextNotes = Array.from(cands);
-      return {
-        ...prev,
-        notes: nextNotes,
-        undoStack: [
-          ...prev.undoStack.slice(-59),
-          { values: prev.values, notes: prev.notes },
-        ],
-      };
-    });
-    showToast('Candidates filled for all open cells');
-  }, [showToast]);
-
-  const handleClearNotes = useCallback(() => {
-    setActiveHint(null);
-    setGame((prev) => {
-      if (!prev || prev.completed) return prev;
-      if (prev.notes.every((n) => n === 0)) return prev;
-      return {
-        ...prev,
-        notes: new Array<number>(81).fill(0),
-        undoStack: [
-          ...prev.undoStack.slice(-59),
-          { values: prev.values, notes: prev.notes },
-        ],
-      };
-    });
-    showToast('All notes cleared');
-  }, [showToast]);
-
-  const applyActiveHint = useCallback(() => {
-    if (!activeHint || !game) return;
-
-    if (activeHint.isErrorWarning) {
-      // Remove incorrect entries so player can recover cleanly
-      setGame((prev) => {
-        if (!prev) return prev;
-        const nextValues = prev.values.map((v, i) =>
-          v !== 0 && !prev.given[i] && String(v) !== prev.solution[i] ? 0 : v
-        );
-        return {
-          ...prev,
-          values: nextValues,
-          undoStack: [
-            ...prev.undoStack.slice(-59),
-            { values: prev.values, notes: prev.notes },
-          ],
-        };
-      });
-      setActiveHint(null);
-      showToast('Cleared incorrect entries');
-      return;
-    }
-
-    if (activeHint.isNightmareFallback && activeHint.fallbackCell !== undefined && activeHint.fallbackDigit !== undefined) {
-      const cell = activeHint.fallbackCell;
-      const digit = activeHint.fallbackDigit;
-      setGame((prev) => {
-        if (!prev) return prev;
-        const nextValues = [...prev.values];
-        const nextNotes = [...prev.notes];
-        nextValues[cell] = digit;
-        nextNotes[cell] = 0;
-        if (settings.autoClearNotes) {
-          const m = bit(digit);
-          for (const p of PEERS[cell]!) nextNotes[p] = nextNotes[p]! & ~m;
-        }
-        return checkWinAndFinalize({
-          ...prev,
-          values: nextValues,
-          notes: nextNotes,
-          hintsUsed: prev.hintsUsed + 1,
-          undoStack: [
-            ...prev.undoStack.slice(-59),
-            { values: prev.values, notes: prev.notes },
-          ],
-        });
-      });
-      setSelectedCell(cell);
-      setHighlightedDigit(digit);
-      setActiveHint(null);
-      return;
-    }
-
-    const step = activeHint.step;
-    if (!step) return;
-
-    setGame((prev) => {
-      if (!prev) return prev;
-      const nextValues = [...prev.values];
-      const nextNotes = [...prev.notes];
-      const rawCands = computeCandidates(Uint8Array.from(prev.values));
-
-      for (const { cell, digit } of step.placements) {
-        nextValues[cell] = digit;
-        nextNotes[cell] = 0;
-        if (settings.autoClearNotes) {
-          const m = bit(digit);
-          for (const p of PEERS[cell]!) nextNotes[p] = nextNotes[p]! & ~m;
-        }
-      }
-
-      for (const { cell, digit } of step.eliminations) {
-        if (nextValues[cell] !== 0) continue;
-        // Initialize cell's note mask from legal candidates if empty so elimination is visible & persisted
-        const baseMask = nextNotes[cell] !== 0 ? nextNotes[cell]! : rawCands[cell]!;
-        nextNotes[cell] = baseMask & ~bit(digit);
-      }
-
-      return checkWinAndFinalize({
-        ...prev,
-        values: nextValues,
-        notes: nextNotes,
-        hintsUsed: prev.hintsUsed + 1,
-        undoStack: [
-          ...prev.undoStack.slice(-59),
-          { values: prev.values, notes: prev.notes },
-        ],
-      });
-    });
-
-    if (step.placements.length > 0) {
-      const first = step.placements[0]!;
-      setSelectedCell(first.cell);
-      setHighlightedDigit(first.digit);
-    } else if (step.digit) {
-      setHighlightedDigit(step.digit);
-    }
-    setActiveHint(null);
-  }, [activeHint, checkWinAndFinalize, game, settings.autoClearNotes, showToast]);
-
-  const advanceHintStage = useCallback(() => {
-    setActiveHint((prev) => {
-      if (!prev || prev.isErrorWarning || prev.isNightmareFallback || !prev.step) return prev;
-      if (prev.stage === 1) {
-        const w = prev.step.visual?.walkthrough;
-        const stage2Msg = w && w.length >= 2 ? `${w[0]!.text} ${w[1]!.text}` : prev.step.description;
-        return { ...prev, stage: 2, message: stage2Msg };
-      }
-      if (prev.stage === 2) {
-        return { ...prev, stage: 3, message: prev.step.description };
-      }
-      return prev;
-    });
-  }, []);
-
-  const handleHintTap = useCallback(() => {
-    if (!game || game.completed || paused) return;
-
-    // Progressive 3-stage coach: Stage 1 (Nudge) -> Stage 2 (Visual Pattern) -> Stage 3 (Full Proof) -> Apply!
-    if (activeHint) {
-      if (activeHint.isErrorWarning || activeHint.isNightmareFallback || activeHint.stage >= 3) {
-        applyActiveHint();
-      } else {
-        advanceHintStage();
-      }
-      return;
-    }
-
-    // Check if player placed any wrong digits first
-    const wrongCells: number[] = [];
-    for (let i = 0; i < 81; i++) {
-      if (game.values[i] !== 0 && String(game.values[i]) !== game.solution[i]) {
-        wrongCells.push(i);
-      }
-    }
-    if (wrongCells.length > 0) {
-      setActiveHint({
-        step: {
-          technique: 'full-house',
-          name: 'Board Conflict',
-          tier: 'easy',
-          score: 0,
-          description: '',
-          focusCells: wrongCells,
-          secondaryCells: [],
-          placements: [],
-          eliminations: [],
-        },
-        stage: 3,
-        isErrorWarning: true,
-        title: `${wrongCells.length} Incorrect ${wrongCells.length === 1 ? 'Entry' : 'Entries'}`,
-        message: `Highlighted ${wrongCells.length === 1 ? 'cell conflicts' : 'cells conflict'} with the unique solution. Tap Apply to clear ${wrongCells.length === 1 ? 'it' : 'them'}.`,
-      });
-      return;
-    }
-
-    const board = Uint8Array.from(game.values);
-    const rawCands = computeCandidates(board);
-    const effectiveCands = new Uint16Array(81);
-    for (let i = 0; i < 81; i++) {
-      if (board[i] !== 0) {
-        effectiveCands[i] = 0;
-        continue;
-      }
-      const trueBit = bit(Number(game.solution[i]));
-      const playerNote = game.notes[i]!;
-      if (playerNote !== 0 && (playerNote & rawCands[i]! & trueBit) !== 0) {
-        effectiveCands[i] = rawCands[i]! & playerNote;
-      } else {
-        effectiveCands[i] = rawCands[i]!;
-      }
-    }
-
-    const state = createSolverState(board, effectiveCands);
-    const step = findNextStep(state, { allowForcingChains: true, assumeUnique: true });
-
-    if (step) {
-      if (step.digit) setHighlightedDigit(step.digit);
-      // Singles start straight at Stage 2/3; advanced techniques start at Stage 1 (Nudge) so player can spot it first!
-      const isBasic = step.score <= 20;
-      setActiveHint({
-        step,
-        stage: isBasic ? 3 : 1,
-        title: step.name,
-        message: isBasic ? step.description : (step.nudge ?? step.description),
-      });
-      return;
-    }
-
-    // Nightmare-class fallback
-    let bestCell = -1;
-    let bestCnt = 10;
-    for (let i = 0; i < 81; i++) {
-      if (board[i] !== 0) continue;
-      const cnt = popcount(effectiveCands[i]!);
-      if (cnt < bestCnt) {
-        bestCnt = cnt;
-        bestCell = i;
-      }
-    }
-    if (bestCell !== -1) {
-      const digit = Number(game.solution[bestCell]);
-      setActiveHint({
-        step: {
-          technique: 'nightmare',
-          name: 'Nightmare Deduction',
-          tier: 'inhuman',
-          score: 900,
-          description: '',
-          focusCells: [bestCell],
-          secondaryCells: [],
-          digit,
-          placements: [{ cell: bestCell, digit }],
-          eliminations: [],
-        },
-        stage: 3,
-        isNightmareFallback: true,
-        fallbackCell: bestCell,
-        fallbackDigit: digit,
-        title: 'Deep Nightmare Step',
-        message: `Requires multi-layer forcing chains. ${cellLabel(bestCell)} resolves to ${digit}.`,
-      });
-    }
-  }, [activeHint, advanceHintStage, applyActiveHint, game, paused]);
 
   // Derived remaining counts for digits 1..9
   const remainingCounts = useMemo(() => {
@@ -816,9 +467,9 @@ export function useSudokuGame() {
       }
     }
     return counts;
-  }, [game]);
+  }, [game?.values]);
 
-  // Derived conflict cell set (peer duplicates + optional solution errors)
+  // Derived conflict cell set
   const conflictCells = useMemo(() => {
     const set = new Set<number>();
     if (!game) return set;
@@ -843,11 +494,526 @@ export function useSudokuGame() {
       }
     }
     return set;
-  }, [game, settings.checkMistakes, settings.showConflicts]);
+  }, [game?.values, game?.given, game?.solution, settings.checkMistakes, settings.showConflicts]);
 
-  // Keyboard shortcuts for desktop / tablet play
+  const applyValueOrNote = useCallback(
+    (cell: number, digit: number, asNote: boolean) => {
+      setActiveHint(null);
+      setGame((prev) => {
+        if (!prev || prev.completed || prev.given[cell]) return prev;
+
+        const nextValues = [...prev.values];
+        const nextNotes = [...prev.notes];
+        const nextProven = [...prev.provenElims];
+        let nextMistakes = prev.mistakes;
+
+        if (asNote) {
+          if (nextValues[cell] !== 0) return prev;
+          nextNotes[cell] = nextNotes[cell]! ^ bit(digit);
+        } else {
+          // Guard against placing a 10th copy of an already-completed digit
+          if (nextValues[cell] !== digit) {
+            let countOfDigit = 0;
+            for (let i = 0; i < 81; i++) {
+              if (nextValues[i] === digit) countOfDigit++;
+            }
+            if (countOfDigit >= 9) return prev;
+          }
+
+          if (nextValues[cell] === digit) return prev; // Predictable: X erases, tapping same digit keeps entry
+
+          const hadWrongValue = nextValues[cell] !== 0;
+          nextValues[cell] = digit;
+          nextNotes[cell] = 0;
+          nextProven[cell] = 0;
+
+          // If user replaced an earlier entry, reset provenElims so hints recompute cleanly from legal board
+          if (hadWrongValue) {
+            nextProven.fill(0);
+          }
+
+          if (settings.autoClearNotes) {
+            const m = bit(digit);
+            for (const peer of PEERS[cell]!) {
+              nextNotes[peer] = nextNotes[peer]! & ~m;
+            }
+          }
+          if (settings.checkMistakes && String(digit) !== prev.solution[cell]) {
+            nextMistakes++;
+          }
+        }
+
+        const completed = !asNote && isBoardCompleteAndCorrect(nextValues, prev.solution);
+
+        return {
+          ...prev,
+          values: nextValues,
+          notes: nextNotes,
+          provenElims: nextProven,
+          mistakes: nextMistakes,
+          completed,
+          undoStack: [
+            ...prev.undoStack.slice(-59),
+            { values: prev.values, notes: prev.notes, provenElims: prev.provenElims },
+          ],
+        };
+      });
+    },
+    [settings.autoClearNotes, settings.checkMistakes]
+  );
+
+  const eraseCell = useCallback((cell: number) => {
+    setActiveHint(null);
+    setGame((prev) => {
+      if (!prev || prev.completed || prev.given[cell]) return prev;
+      if (prev.values[cell] === 0 && prev.notes[cell] === 0) return prev;
+      const nextValues = [...prev.values];
+      const nextNotes = [...prev.notes];
+      const nextProven = [...prev.provenElims];
+      if (nextValues[cell] !== 0) {
+        nextValues[cell] = 0;
+        nextProven.fill(0); // Reset solver provenElims cleanly when removing a placed digit
+      } else {
+        nextNotes[cell] = 0;
+      }
+      return {
+        ...prev,
+        values: nextValues,
+        notes: nextNotes,
+        provenElims: nextProven,
+        undoStack: [
+          ...prev.undoStack.slice(-59),
+          { values: prev.values, notes: prev.notes, provenElims: prev.provenElims },
+        ],
+      };
+    });
+  }, []);
+
+  // =========================================================================
+  // PREDICTABLE, STRAIGHTFORWARD INTERACTION HANDLERS
+  // =========================================================================
+
+  const handleCellTap = useCallback(
+    (cell: number) => {
+      if (!game || paused || game.completed) return;
+
+      const val = game.values[cell]!;
+
+      // Tapping a filled cell: always inspect/highlight that number (never arms placement!)
+      if (val !== 0) {
+        if (interaction.kind === 'cell' && interaction.cell === cell) {
+          setInteraction({ kind: 'idle' });
+        } else {
+          setInteraction({ kind: 'cell', cell });
+        }
+        return;
+      }
+
+      // Tapping an empty cell while a digit is explicitly LOCKED -> rapid entry!
+      if (interaction.kind === 'locked') {
+        const d = interaction.digit;
+        if (!pencilMode && (remainingCounts[d] ?? 0) === 0) {
+          showToast(`All nine ${d}s are already placed`);
+          return;
+        }
+        applyValueOrNote(cell, d, pencilMode);
+        return;
+      }
+
+      // Standard cell selection
+      if (interaction.kind === 'cell' && interaction.cell === cell) {
+        setInteraction({ kind: 'idle' });
+      } else {
+        setInteraction({ kind: 'cell', cell });
+      }
+    },
+    [applyValueOrNote, game, interaction, paused, pencilMode, remainingCounts, showToast]
+  );
+
+  const handleDigitTap = useCallback(
+    (digit: number) => {
+      if (!game || paused || game.completed) return;
+
+      // Editable cell selected -> enter or replace!
+      if (interaction.kind === 'cell' && !game.given[interaction.cell]) {
+        if (!pencilMode && game.values[interaction.cell] !== digit && (remainingCounts[digit] ?? 0) === 0) {
+          showToast(`All nine ${digit}s are already placed`);
+          return;
+        }
+        applyValueOrNote(interaction.cell, digit, pencilMode);
+        return;
+      }
+
+      // Tapping an already-locked digit -> unlock!
+      if (interaction.kind === 'locked' && interaction.digit === digit) {
+        setInteraction({ kind: 'idle' });
+        return;
+      }
+
+      // Optional power-user preference: single tap locks digit for multi-cell entry
+      if (settings.tapToLockDigit) {
+        setInteraction({ kind: 'locked', digit });
+        return;
+      }
+
+      // Default straightforward behavior: tapping a keypad digit without an editable cell
+      // ONLY inspects/highlights that digit (never arms placement accidentally!)
+      if (interaction.kind === 'inspect' && interaction.digit === digit) {
+        setInteraction({ kind: 'idle' });
+      } else {
+        setInteraction({ kind: 'inspect', digit });
+      }
+    },
+    [applyValueOrNote, game, interaction, paused, pencilMode, remainingCounts, settings.tapToLockDigit, showToast]
+  );
+
+  const handleDigitLongPress = useCallback(
+    (digit: number) => {
+      if (!game || paused || game.completed) return;
+      if (interaction.kind === 'locked' && interaction.digit === digit) {
+        setInteraction({ kind: 'idle' });
+      } else {
+        setInteraction({ kind: 'locked', digit });
+        if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
+          try {
+            navigator.vibrate(14);
+          } catch {
+            // ignore
+          }
+        }
+        showToast(`Locked ${digit} for repeated entry — tap ${digit} again to unlock`);
+      }
+    },
+    [game, interaction, paused, showToast]
+  );
+
+  const handleEraseTap = useCallback(() => {
+    if (!game || paused || game.completed) return;
+    if (interaction.kind === 'cell' && !game.given[interaction.cell]) {
+      eraseCell(interaction.cell);
+      return;
+    }
+    if (interaction.kind === 'locked' || interaction.kind === 'inspect') {
+      setInteraction({ kind: 'idle' });
+    }
+  }, [eraseCell, game, interaction, paused]);
+
+  const handleUndo = useCallback(() => {
+    if (!game || paused || game.completed || game.undoStack.length === 0) return;
+    setActiveHint(null);
+    setInteraction({ kind: 'idle' });
+    setGame((prev) => {
+      if (!prev || prev.undoStack.length === 0) return prev;
+      const last = prev.undoStack[prev.undoStack.length - 1]!;
+      return {
+        ...prev,
+        values: last.values,
+        notes: last.notes,
+        provenElims: last.provenElims,
+        completed: false,
+        undoStack: prev.undoStack.slice(0, -1),
+      };
+    });
+  }, [game, paused]);
+
+  const handleRestartPuzzle = useCallback(() => {
+    setActiveHint(null);
+    setInteraction({ kind: 'idle' });
+    setPaused(false);
+    setGame((prev) => {
+      if (!prev) return prev;
+      const values = Array.from({ length: 81 }, (_, i) => Number(prev.puzzle[i] ?? '0'));
+      return {
+        ...prev,
+        values,
+        notes: new Array<number>(81).fill(0),
+        provenElims: new Array<number>(81).fill(0),
+        elapsedSeconds: 0,
+        hintsUsed: 0,
+        mistakes: 0,
+        completed: false,
+        undoStack: [],
+      };
+    });
+    showToast('Puzzle restarted');
+  }, [showToast]);
+
+  const handleAutoFillCandidates = useCallback(() => {
+    setActiveHint(null);
+    setGame((prev) => {
+      if (!prev || prev.completed) return prev;
+      const board = Uint8Array.from(prev.values);
+      const raw = computeCandidates(board);
+      const nextNotes = Array.from(raw, (mask, i) => mask & ~prev.provenElims[i]!);
+      return {
+        ...prev,
+        notes: nextNotes,
+        undoStack: [
+          ...prev.undoStack.slice(-59),
+          { values: prev.values, notes: prev.notes, provenElims: prev.provenElims },
+        ],
+      };
+    });
+    showToast('Filled all legal candidates');
+  }, [showToast]);
+
+  const handleClearNotes = useCallback(() => {
+    setActiveHint(null);
+    setGame((prev) => {
+      if (!prev || prev.completed) return prev;
+      if (prev.notes.every((n) => n === 0)) return prev;
+      return {
+        ...prev,
+        notes: new Array<number>(81).fill(0),
+        undoStack: [
+          ...prev.undoStack.slice(-59),
+          { values: prev.values, notes: prev.notes, provenElims: prev.provenElims },
+        ],
+      };
+    });
+    showToast('Cleared all notes');
+  }, [showToast]);
+
+  // =========================================================================
+  // TRUTHFUL, PROGRESSIVE 3-STAGE HINT COACH (NEVER SILENTLY APPLIES!)
+  // =========================================================================
+
+  const applyActiveHint = useCallback(() => {
+    if (!activeHint || !game || game.completed) return;
+
+    if (activeHint.isErrorWarning) {
+      setGame((prev) => {
+        if (!prev) return prev;
+        const nextValues = prev.values.map((v, i) =>
+          v !== 0 && !prev.given[i] && String(v) !== prev.solution[i] ? 0 : v
+        );
+        return {
+          ...prev,
+          values: nextValues,
+          provenElims: new Array<number>(81).fill(0),
+          undoStack: [
+            ...prev.undoStack.slice(-59),
+            { values: prev.values, notes: prev.notes, provenElims: prev.provenElims },
+          ],
+        };
+      });
+      setInteraction({ kind: 'idle' });
+      setActiveHint(null);
+      showToast('Cleared conflicting entries');
+      return;
+    }
+
+    if (
+      activeHint.isUnresolvedFallback &&
+      activeHint.fallbackCell !== undefined &&
+      activeHint.fallbackDigit !== undefined
+    ) {
+      const cell = activeHint.fallbackCell;
+      const digit = activeHint.fallbackDigit;
+      setGame((prev) => {
+        if (!prev) return prev;
+        const nextValues = [...prev.values];
+        const nextNotes = [...prev.notes];
+        const nextProven = [...prev.provenElims];
+        nextValues[cell] = digit;
+        nextNotes[cell] = 0;
+        nextProven[cell] = 0;
+        if (settings.autoClearNotes) {
+          const m = bit(digit);
+          for (const p of PEERS[cell]!) nextNotes[p] = nextNotes[p]! & ~m;
+        }
+        return {
+          ...prev,
+          values: nextValues,
+          notes: nextNotes,
+          provenElims: nextProven,
+          hintsUsed: prev.hintsUsed + 1,
+          completed: isBoardCompleteAndCorrect(nextValues, prev.solution),
+          undoStack: [
+            ...prev.undoStack.slice(-59),
+            { values: prev.values, notes: prev.notes, provenElims: prev.provenElims },
+          ],
+        };
+      });
+      setInteraction({ kind: 'cell', cell });
+      setActiveHint(null);
+      return;
+    }
+
+    const step = activeHint.step;
+    if (!step) return;
+
+    setGame((prev) => {
+      if (!prev) return prev;
+      const nextValues = [...prev.values];
+      const nextNotes = [...prev.notes];
+      const nextProven = [...prev.provenElims];
+      const rawCands = computeCandidates(Uint8Array.from(prev.values));
+
+      for (const { cell, digit } of step.placements) {
+        nextValues[cell] = digit;
+        nextNotes[cell] = 0;
+        nextProven[cell] = 0;
+        if (settings.autoClearNotes) {
+          const m = bit(digit);
+          for (const p of PEERS[cell]!) nextNotes[p] = nextNotes[p]! & ~m;
+        }
+      }
+
+      for (const { cell, digit } of step.eliminations) {
+        if (nextValues[cell] !== 0) continue;
+        const m = bit(digit);
+        nextProven[cell] = nextProven[cell]! | m;
+        const baseMask = nextNotes[cell] !== 0 ? nextNotes[cell]! : (rawCands[cell]! & ~prev.provenElims[cell]!);
+        nextNotes[cell] = baseMask & ~m;
+      }
+
+      return {
+        ...prev,
+        values: nextValues,
+        notes: nextNotes,
+        provenElims: nextProven,
+        hintsUsed: prev.hintsUsed + 1,
+        completed: isBoardCompleteAndCorrect(nextValues, prev.solution),
+        undoStack: [
+          ...prev.undoStack.slice(-59),
+          { values: prev.values, notes: prev.notes, provenElims: prev.provenElims },
+        ],
+      };
+    });
+
+    // Clear stale armed digits cleanly after applying a hint
+    setInteraction(
+      step.placements.length > 0
+        ? { kind: 'cell', cell: step.placements[0]!.cell }
+        : { kind: 'idle' }
+    );
+    setActiveHint(null);
+  }, [activeHint, game, settings.autoClearNotes, showToast]);
+
+  const advanceHintStage = useCallback(() => {
+    setActiveHint((prev) => {
+      if (!prev || prev.isErrorWarning || prev.isUnresolvedFallback || !prev.step) return prev;
+      const w = prev.step.visual?.walkthrough;
+      if (prev.stage === 1) {
+        const msg = w && w.length >= 2 ? w[1]!.text : prev.step.description;
+        return { ...prev, stage: 2, message: msg };
+      }
+      if (prev.stage === 2) {
+        const msg = w && w.length >= 3 ? w[2]!.text : prev.step.description;
+        return { ...prev, stage: 3, message: msg };
+      }
+      return prev;
+    });
+  }, []);
+
+  const handleHintTap = useCallback(() => {
+    if (!game || game.completed || paused) return;
+
+    // Never silently apply! Lightbulb toggles/advances Stage 1 -> 2 -> 3 only.
+    if (activeHint) {
+      if (activeHint.stage < 3 && !activeHint.isErrorWarning && !activeHint.isUnresolvedFallback) {
+        advanceHintStage();
+      } else {
+        setActiveHint(null);
+      }
+      return;
+    }
+
+    // Clear locked digit so a hint never leaves an old digit armed
+    setInteraction({ kind: 'idle' });
+
+    // Check for mistakes first
+    const wrongCells: number[] = [];
+    for (let i = 0; i < 81; i++) {
+      if (game.values[i] !== 0 && String(game.values[i]) !== game.solution[i]) {
+        wrongCells.push(i);
+      }
+    }
+    if (wrongCells.length > 0) {
+      setActiveHint({
+        step: {
+          technique: 'full-house',
+          name: 'Mistake on Board',
+          tier: 'easy',
+          score: 0,
+          description: '',
+          focusCells: wrongCells,
+          secondaryCells: [],
+          placements: [],
+          eliminations: [],
+          visual: { resultCells: wrongCells },
+        },
+        stage: 3,
+        isErrorWarning: true,
+        title: `${wrongCells.length} ${wrongCells.length === 1 ? 'entry disagrees' : 'entries disagree'} with the solution`,
+        message: `Highlighted ${wrongCells.length === 1 ? 'square' : 'squares'} cannot be right. Clear ${wrongCells.length === 1 ? 'it' : 'them'} to continue logically.`,
+      });
+      return;
+    }
+
+    // Compute truthful solver candidates ONLY from placed digits + proven hint eliminations (NEVER player notes!)
+    const board = Uint8Array.from(game.values);
+    const rawCands = computeCandidates(board);
+    const logicalCands = new Uint16Array(81);
+    for (let i = 0; i < 81; i++) {
+      logicalCands[i] = board[i] === 0 ? (rawCands[i]! & ~game.provenElims[i]!) : 0;
+    }
+
+    const state = createSolverState(board, logicalCands);
+    const step = findNextStep(state, { allowForcingChains: true, assumeUnique: true });
+
+    if (step) {
+      // Every hint starts gently at Stage 1 (Look here) so the player can spot it themselves!
+      setActiveHint({
+        step,
+        stage: 1,
+        title: step.name,
+        message: step.nudge ?? step.description,
+      });
+      return;
+    }
+
+    // Honest fallback when the solver cannot construct a single-step proof
+    let bestCell = -1;
+    let bestCnt = 10;
+    for (let i = 0; i < 81; i++) {
+      if (board[i] !== 0) continue;
+      const cnt = popcount(logicalCands[i]!);
+      if (cnt < bestCnt) {
+        bestCnt = cnt;
+        bestCell = i;
+      }
+    }
+    if (bestCell !== -1) {
+      const digit = Number(game.solution[bestCell]);
+      setActiveHint({
+        step: {
+          technique: 'nightmare',
+          name: 'No Logical Step Found',
+          tier: 'inhuman',
+          score: 900,
+          description: '',
+          focusCells: [bestCell],
+          secondaryCells: [],
+          digit,
+          placements: [{ cell: bestCell, digit }],
+          eliminations: [],
+          visual: { resultCells: [bestCell] },
+        },
+        stage: 3,
+        isUnresolvedFallback: true,
+        fallbackCell: bestCell,
+        fallbackDigit: digit,
+        title: 'No simple proof found',
+        message: `I couldn’t find another single-step logical proof here. Reveal ${cellLabel(bestCell)}?`,
+      });
+    }
+  }, [activeHint, advanceHintStage, game, paused]);
+
+  // Global keyboard shortcuts (cleanly suspended when modals/dialogs, pause, or win are open!)
   useEffect(() => {
-    if (screen !== 'game' || !game || paused) return;
+    if (screen !== 'game' || !game || game.completed || paused || suspendHotkeys) return;
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
@@ -860,7 +1026,8 @@ export function useSudokuGame() {
 
       if (e.key >= '1' && e.key <= '9') {
         e.preventDefault();
-        handleDigitTap(Number(e.key));
+        if (e.shiftKey) handleDigitLongPress(Number(e.key));
+        else handleDigitTap(Number(e.key));
         return;
       }
 
@@ -883,9 +1050,7 @@ export function useSudokuGame() {
       }
 
       if (e.key === 'Escape') {
-        setSelectedCell(null);
-        setHighlightedDigit(null);
-        setLockedTool(null);
+        setInteraction({ kind: 'idle' });
         setActiveHint(null);
         return;
       }
@@ -902,34 +1067,44 @@ export function useSudokuGame() {
         const cur = selectedCell ?? 40;
         const r = (Math.floor(cur / 9) + delta[0] + 9) % 9;
         const c = ((cur % 9) + delta[1] + 9) % 9;
-        const nextCell = r * 9 + c;
-        setSelectedCell(nextCell);
-        const v = game.values[nextCell]!;
-        setHighlightedDigit(v !== 0 ? v : null);
-        setLockedTool(null);
+        setInteraction({ kind: 'cell', cell: r * 9 + c });
       }
     };
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [game, handleDigitTap, handleEraseTap, handleHintTap, handleUndo, paused, screen, selectedCell]);
+  }, [
+    game,
+    handleDigitLongPress,
+    handleDigitTap,
+    handleEraseTap,
+    handleHintTap,
+    handleUndo,
+    paused,
+    screen,
+    selectedCell,
+    suspendHotkeys,
+  ]);
 
   return {
     screen,
     setScreen,
     game,
+    savedMainGame,
+    savedDailyGame,
+    lastDifficulty,
     settings,
     updateSettings,
     stats,
     dailyCompleted,
-    masteredLessons,
+    academyProgress,
     academyLessonId,
     setAcademyLessonId,
     openAcademy,
-    recordMasteredLesson,
+    recordDrillSuccess,
     selectedCell,
     highlightedDigit,
-    lockedTool,
+    lockedDigit,
     pencilMode,
     setPencilMode,
     paused,
@@ -943,10 +1118,12 @@ export function useSudokuGame() {
     conflictCells,
     startNewGame,
     startDailyGame,
+    resumeMainGame,
     startImportedGame,
     startPracticePuzzleFromSeed,
     handleCellTap,
     handleDigitTap,
+    handleDigitLongPress,
     handleEraseTap,
     handleUndo,
     handleRestartPuzzle,
