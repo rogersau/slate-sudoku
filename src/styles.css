@@ -1446,3 +1446,645 @@ html[data-color-scheme='light'] .board-shell {
     transform: rotate(360deg);
   }
 }
+
+/* ============================================================================
+   VISUAL PROOF DIAGRAMS (SVG LINKS, UNIT TINTS & COLORED CANDIDATE ROLES)
+   ============================================================================ */
+
+.cell--unit-base {
+  background: rgba(82, 178, 226, 0.11);
+}
+
+.cell--unit-cover {
+  background: rgba(244, 188, 76, 0.085);
+}
+
+.board-proof-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 6;
+}
+
+.proof-link line {
+  stroke-linecap: round;
+  fill: none;
+}
+
+.proof-link--strong line {
+  stroke: #5cc4f5;
+  stroke-width: 3.4;
+  opacity: 0.92;
+}
+.proof-link--strong circle {
+  fill: #7ed6ff;
+}
+
+.proof-link--weak line {
+  stroke: #f4bc4c;
+  stroke-width: 2.8;
+  stroke-dasharray: 11 8;
+  opacity: 0.92;
+}
+.proof-link--weak circle {
+  fill: #f4bc4c;
+}
+
+.proof-link--wing line {
+  stroke: #a78bfa;
+  stroke-width: 3.2;
+  opacity: 0.92;
+}
+.proof-link--wing circle {
+  fill: #c4b5fd;
+}
+
+.proof-link--fish line {
+  stroke: #5cc4f5;
+  stroke-width: 2.8;
+  opacity: 0.85;
+}
+.proof-link--fish circle {
+  fill: #5cc4f5;
+}
+
+/* Colored candidate pips inside cells */
+.note-digit {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+}
+
+.note-digit--role-primary {
+  background: rgba(82, 178, 226, 0.34);
+  color: #9be0ff;
+  font-weight: 800;
+  box-shadow: inset 0 0 0 1px rgba(126, 214, 255, 0.75);
+}
+
+.note-digit--role-secondary {
+  background: rgba(244, 188, 76, 0.28);
+  color: #fde090;
+  font-weight: 800;
+  box-shadow: inset 0 0 0 1px rgba(244, 188, 76, 0.7);
+}
+
+.note-digit--role-colorA {
+  background: rgba(56, 189, 248, 0.34);
+  color: #a5e6ff;
+  font-weight: 800;
+  box-shadow: inset 0 0 0 1px rgba(56, 189, 248, 0.85);
+}
+
+.note-digit--role-colorB {
+  background: rgba(232, 121, 201, 0.34);
+  color: #fbc4ec;
+  font-weight: 800;
+  box-shadow: inset 0 0 0 1px rgba(232, 121, 201, 0.85);
+}
+
+.note-digit--role-eliminate {
+  background: rgba(242, 109, 109, 0.34);
+  color: #ffb0b0;
+  font-weight: 800;
+  text-decoration: line-through;
+  box-shadow: inset 0 0 0 1px rgba(242, 109, 109, 0.85);
+}
+
+.note-digit--role-place {
+  background: rgba(69, 199, 149, 0.36);
+  color: #96f7d2;
+  font-weight: 800;
+  box-shadow: inset 0 0 0 1px rgba(69, 199, 149, 0.9);
+}
+
+html[data-color-scheme='light'] .note-digit--role-primary,
+html[data-color-scheme='light'] .note-digit--role-colorA {
+  color: #0b4f82;
+}
+html[data-color-scheme='light'] .note-digit--role-secondary {
+  color: #7c4d03;
+}
+html[data-color-scheme='light'] .note-digit--role-colorB {
+  color: #831863;
+}
+html[data-color-scheme='light'] .note-digit--role-eliminate {
+  color: #9f1222;
+}
+html[data-color-scheme='light'] .note-digit--role-place {
+  color: #065f46;
+}
+
+/* Staged Hint Banner Additions */
+.hint-banner__top-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-bottom: 3px;
+}
+
+.hint-banner__top-row .hint-banner__title {
+  margin-bottom: 0;
+}
+
+.hint-stage-badge {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: var(--bg);
+  color: var(--text-muted);
+}
+
+.hint-learn-link {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--accent-bright);
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--accent-soft);
+}
+
+/* ============================================================================
+   TECHNIQUE ACADEMY & INTERACTIVE DRILLS
+   ============================================================================ */
+
+.academy-view {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  padding: 6px 14px 0;
+}
+
+.academy-title-cluster {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+}
+
+.academy-header-title {
+  font-size: 15.5px;
+  font-weight: 700;
+}
+
+.academy-header-sub {
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  color: var(--text-muted);
+}
+
+.academy-scroll,
+.lesson-scroll {
+  flex: 1;
+  overflow-y: auto;
+  padding: 8px 0 28px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  scrollbar-width: none;
+}
+
+.academy-scroll::-webkit-scrollbar,
+.lesson-scroll::-webkit-scrollbar {
+  display: none;
+}
+
+.academy-intro {
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--text-muted);
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--surface);
+  border: 1px solid var(--border-subtle);
+}
+
+.academy-category {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.academy-category-title {
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--accent-bright);
+  padding: 2px 2px 0;
+}
+
+.academy-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.lesson-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: 13px;
+  background: var(--surface);
+  border: 1px solid var(--border-subtle);
+  text-align: left;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.lesson-card:hover {
+  border-color: var(--accent-ring);
+  background: var(--surface-elevated);
+}
+
+.lesson-card--mastered {
+  border-color: rgba(69, 199, 149, 0.42);
+}
+
+.lesson-card__main {
+  min-width: 0;
+  flex: 1;
+}
+
+.lesson-card__top {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-bottom: 3px;
+  flex-wrap: wrap;
+}
+
+.lesson-card__name {
+  font-size: 14.5px;
+  font-weight: 600;
+}
+
+.lesson-tier-chip {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: var(--bg);
+}
+
+.lesson-card__one-liner {
+  font-size: 12px;
+  color: var(--text-muted);
+  line-height: 1.35;
+}
+
+.lesson-card__status {
+  flex-shrink: 0;
+}
+
+.mastered-badge {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: rgba(69, 199, 149, 0.22);
+  color: #6ee7b7;
+  display: grid;
+  place-items: center;
+}
+
+.lesson-arrow {
+  font-size: 14px;
+  color: var(--text-muted);
+}
+
+/* Lesson Detail & Drill View */
+.lesson-mode-bar {
+  padding: 2px 0 6px;
+}
+
+.segmented-control--two {
+  grid-template-columns: repeat(2, 1fr);
+}
+
+.lesson-board-wrap {
+  display: flex;
+  justify-content: center;
+}
+
+.board-shell--lesson {
+  width: min(92vw, 396px, 44dvh);
+}
+
+.lesson-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.walk-stepper {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+
+.walk-pill {
+  padding: 8px 6px;
+  border-radius: 10px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+  background: var(--surface);
+  border: 1px solid var(--border-subtle);
+  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
+}
+
+.walk-pill--active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent-bright);
+}
+
+.walk-card {
+  padding: 13px 14px;
+  border-radius: 13px;
+  background: var(--surface);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.walk-card__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.walk-card__label {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--accent-bright);
+}
+
+.mini-toggle-btn {
+  font-size: 11.5px;
+  font-weight: 700;
+  padding: 4px 9px;
+  border-radius: 7px;
+  background: var(--bg);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+}
+
+.mini-toggle-btn--on {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #06131c;
+}
+
+.walk-card__text {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.45;
+  color: var(--text-primary);
+}
+
+.proof-legend {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding-top: 6px;
+  border-top: 1px solid var(--border-subtle);
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.legend-line {
+  width: 18px;
+  height: 0;
+  display: inline-block;
+}
+
+.legend-line--strong {
+  border-top: 2.5px solid #5cc4f5;
+}
+
+.legend-line--weak {
+  border-top: 2.5px dashed #f4bc4c;
+}
+
+.legend-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  display: inline-block;
+}
+
+.legend-dot--elim {
+  background: #f26d6d;
+}
+
+.coach-tip-card {
+  padding: 12px 14px;
+  border-radius: 13px;
+  background: var(--surface-elevated);
+  border: 1px solid var(--border-subtle);
+}
+
+.coach-tip-title {
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  margin-bottom: 4px;
+}
+
+.coach-tip-body {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--text-primary);
+}
+
+.lesson-actions-row {
+  display: flex;
+  gap: 8px;
+}
+
+.lesson-secondary-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 8px;
+}
+
+/* Drill Controls */
+.digit-filter-strip {
+  display: grid;
+  grid-template-columns: repeat(9, 1fr);
+  gap: 5px;
+}
+
+.filter-digit-btn {
+  height: 36px;
+  border-radius: 10px;
+  border: 1px solid var(--numpad-border);
+  background: var(--numpad-bg);
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.filter-digit-btn--active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-bright);
+}
+
+.drill-box {
+  padding: 12px 14px;
+  border-radius: 13px;
+  background: var(--surface);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.drill-box__goal {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--accent-bright);
+}
+
+.drill-instruction {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--text-muted);
+}
+
+.drill-instruction strong {
+  color: var(--text-primary);
+}
+
+.drill-picker {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.drill-picker__label {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.drill-picker__btns {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.drill-cand-btn {
+  min-width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  border: 1.5px solid var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-bright);
+  font-size: 15px;
+  font-weight: 700;
+  transition: transform 90ms ease;
+}
+
+.drill-cand-btn:active:not(:disabled) {
+  transform: scale(0.92);
+}
+
+.drill-cand-btn--done {
+  border-color: #45c795;
+  background: rgba(69, 199, 149, 0.25);
+  color: #96f7d2;
+}
+
+.drill-feedback {
+  font-size: 12.5px;
+  line-height: 1.4;
+  padding: 8px 10px;
+  border-radius: 9px;
+}
+
+.drill-feedback--ok {
+  background: rgba(69, 199, 149, 0.16);
+  color: #8df2cb;
+  border: 1px solid rgba(69, 199, 149, 0.45);
+}
+
+.drill-feedback--err {
+  background: var(--danger-bg);
+  color: #ffb2b2;
+  border: 1px solid rgba(242, 109, 109, 0.45);
+}
+
+.drill-feedback--info {
+  background: var(--accent-soft);
+  color: var(--text-primary);
+  border: 1px solid var(--accent-ring);
+}
+
+html[data-color-scheme='light'] .drill-feedback--ok {
+  color: #065f46;
+}
+html[data-color-scheme='light'] .drill-feedback--err {
+  color: #9f1222;
+}
+
+.drill-assist-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(100px, 1fr));
+  gap: 8px;
+}
+
+.assist-btn {
+  padding: 10px 8px;
+  border-radius: 10px;
+  background: var(--surface);
+  border: 1px solid var(--border-subtle);
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.assist-btn:hover {
+  border-color: var(--accent-ring);
+  background: var(--surface-elevated);
+}
+
+.drill-done-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}

@@ -1,5 +1,7 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
+import { ACADEMY_LESSON_MAP } from './academy/lessons';
 import { DIFFICULTY_META } from './engine';
+import { AcademyView } from './components/AcademyView';
 import { BottomBar } from './components/BottomBar';
 import { HomeView } from './components/HomeView';
 import { BackIcon, CloseIcon, PaletteIcon } from './components/Icons';
@@ -7,7 +9,7 @@ import { NumberPad } from './components/NumberPad';
 import { SudokuBoard } from './components/SudokuBoard';
 import { ThemeDisplaySheet } from './components/ThemeDisplaySheet';
 import { WinModal } from './components/WinModal';
-import { getTodayDateString, useSudokuGame } from './state/useSudokuGame';
+import { getTodayDateString, useSudokuGame, type ScreenView } from './state/useSudokuGame';
 import { formatTimerCompact } from './utils/formatTime';
 
 export function App() {
@@ -19,6 +21,10 @@ export function App() {
     updateSettings,
     stats,
     dailyCompleted,
+    masteredLessons,
+    academyLessonId,
+    openAcademy,
+    recordMasteredLesson,
     selectedCell,
     highlightedDigit,
     lockedTool,
@@ -36,6 +42,7 @@ export function App() {
     startNewGame,
     startDailyGame,
     startImportedGame,
+    startPracticePuzzleFromSeed,
     handleCellTap,
     handleDigitTap,
     handleEraseTap,
@@ -44,10 +51,17 @@ export function App() {
     handleAutoFillCandidates,
     handleClearNotes,
     handleHintTap,
+    advanceHintStage,
     applyActiveHint,
   } = useSudokuGame();
 
   const [displaySheetOpen, setDisplaySheetOpen] = useState(false);
+  const academyReturnScreenRef = useRef<ScreenView>('home');
+
+  const handleOpenAcademy = (lessonId?: Parameters<typeof openAcademy>[0], fromScreen?: ScreenView) => {
+    academyReturnScreenRef.current = fromScreen ?? (screen === 'game' ? 'game' : 'home');
+    openAcademy(lessonId ?? null);
+  };
 
   const handleCopyPuzzle = async () => {
     if (!game) return;
@@ -59,19 +73,42 @@ export function App() {
     }
   };
 
+  const hintHasLesson =
+    activeHint?.step && !activeHint.isErrorWarning
+      ? Boolean(ACADEMY_LESSON_MAP[activeHint.step.technique])
+      : false;
+
   return (
     <div className="app-shell">
-      {screen === 'home' || !game ? (
+      {screen === 'academy' ? (
+        <AcademyView
+          initialLessonId={academyLessonId}
+          masteredLessons={masteredLessons}
+          settings={settings}
+          hasActiveGame={Boolean(game && !game.completed)}
+          onBack={() => {
+            const target = academyReturnScreenRef.current === 'game' && game ? 'game' : 'home';
+            setScreen(target);
+          }}
+          onOpenSettings={() => setDisplaySheetOpen(true)}
+          onMarkMastered={recordMasteredLesson}
+          onPlayTechniquePuzzle={(puzzle, solution, label) => {
+            startPracticePuzzleFromSeed(puzzle, solution, label);
+          }}
+        />
+      ) : screen === 'home' || !game ? (
         <HomeView
           activeGame={game}
           stats={stats}
           todayStr={getTodayDateString()}
           dailyCompleted={dailyCompleted}
+          masteredLessonsCount={masteredLessons.length}
           generatingTier={generatingTier}
           onResumeGame={() => setScreen('game')}
           onStartDifficulty={startNewGame}
           onStartDaily={startDailyGame}
           onImportPuzzle={startImportedGame}
+          onOpenAcademy={() => handleOpenAcademy(null, 'home')}
           onOpenSettings={() => setDisplaySheetOpen(true)}
         />
       ) : (
@@ -140,17 +177,45 @@ export function App() {
             />
           </main>
 
-          {/* Smart Logical Hint Banner (only visible when requested) */}
+          {/* Progressive 3-Stage Smart Logical Hint Coach */}
           {activeHint && (
             <div className={`hint-banner ${activeHint.isErrorWarning ? 'hint-banner--error' : ''}`}>
               <div className="hint-banner__copy">
-                <div className="hint-banner__title">{activeHint.title}</div>
+                <div className="hint-banner__top-row">
+                  <span className="hint-banner__title">{activeHint.title}</span>
+                  {!activeHint.isErrorWarning && !activeHint.isNightmareFallback && (
+                    <span className="hint-stage-badge">
+                      {activeHint.stage === 1
+                        ? '1/3 Nudge'
+                        : activeHint.stage === 2
+                        ? '2/3 Pattern'
+                        : '3/3 Proof'}
+                    </span>
+                  )}
+                  {hintHasLesson && activeHint.step && (
+                    <button
+                      type="button"
+                      className="hint-learn-link"
+                      onClick={() => handleOpenAcademy(activeHint.step!.technique, 'game')}
+                    >
+                      Learn ↗
+                    </button>
+                  )}
+                </div>
                 <div className="hint-banner__msg">{activeHint.message}</div>
               </div>
               <div className="hint-banner__actions">
-                <button type="button" className="hint-apply-btn" onClick={applyActiveHint}>
-                  Apply
-                </button>
+                {!activeHint.isErrorWarning &&
+                !activeHint.isNightmareFallback &&
+                activeHint.stage < 3 ? (
+                  <button type="button" className="hint-apply-btn" onClick={advanceHintStage}>
+                    {activeHint.stage === 1 ? 'Pattern' : 'Answer'}
+                  </button>
+                ) : (
+                  <button type="button" className="hint-apply-btn" onClick={applyActiveHint}>
+                    Apply
+                  </button>
+                )}
                 <button
                   type="button"
                   className="hint-close-btn"

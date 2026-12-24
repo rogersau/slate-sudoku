@@ -13,6 +13,7 @@ const KEYS = {
   stats: 'slate-sudoku:stats:v1',
   dailyDone: 'slate-sudoku:daily-done:v1',
   usedBank: 'slate-sudoku:used-bank:v1',
+  academyMastered: 'slate-sudoku:academy-mastered:v1',
 } as const;
 
 function emptyTierStats(): TierStats {
@@ -127,3 +128,16 @@ export function recordUsedBankIndex(tier: DifficultyTier, seedLabel?: string): v
   map[tier] = [...list];
   safeWrite(KEYS.usedBank, map);
 }
+
+export function loadMasteredLessons(): string[] {
+  return safeRead<string[]>(KEYS.academyMastered, []);
+}
+
+export function markLessonMastered(techniqueId: string): string[] {
+  const set = new Set(loadMasteredLessons());
+  set.add(techniqueId);
+  const next = [...set];
+  safeWrite(KEYS.academyMastered, next);
+  return next;
+}
+

@@ -112,17 +112,58 @@ export interface CellDigit {
   digit: number;
 }
 
+export type CandidateHighlightRole =
+  | 'primary'
+  | 'secondary'
+  | 'colorA'
+  | 'colorB'
+  | 'eliminate'
+  | 'place';
+
+export interface CandidateHighlight {
+  cell: number;
+  digit: number;
+  role: CandidateHighlightRole;
+}
+
+export interface VisualLink {
+  fromCell: number;
+  toCell: number;
+  kind: 'strong' | 'weak' | 'wing' | 'fish';
+  digit?: number;
+}
+
+export interface UnitHighlight {
+  kind: 'row' | 'col' | 'box';
+  index: number;
+  role: 'base' | 'cover';
+}
+
+export interface WalkthroughStage {
+  label: string;
+  text: string;
+}
+
+export interface StepVisual {
+  candidateHighlights?: CandidateHighlight[];
+  links?: VisualLink[];
+  unitHighlights?: UnitHighlight[];
+  walkthrough?: WalkthroughStage[];
+}
+
 export interface SolveStep {
   technique: TechniqueId;
   name: string;
   tier: DifficultyTier;
   score: number;
   description: string;
+  nudge?: string;
   focusCells: number[];
   secondaryCells: number[];
   digit?: number;
   placements: CellDigit[];
   eliminations: CellDigit[];
+  visual?: StepVisual;
 }
 
 export interface GradeResult {

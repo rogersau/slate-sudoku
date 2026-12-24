@@ -66,8 +66,11 @@ export interface TierStats {
 
 export type StatsMap = Record<DifficultyTier, TierStats>;
 
+export type HintStage = 1 | 2 | 3;
+
 export interface ActiveHint {
   step: SolveStep | null;
+  stage: HintStage;
   isErrorWarning?: boolean;
   isNightmareFallback?: boolean;
   fallbackCell?: number;

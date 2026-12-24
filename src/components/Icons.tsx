@@ -98,3 +98,14 @@ export function CheckIcon(props: IconProps) {
     </svg>
   );
 }
+
+export function AcademyIcon(props: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" {...props}>
+      <path d="M2 10l10-5 10 5-10 5-10-5z" />
+      <path d="M6 12v5c0 1.6 2.7 3 6 3s6-1.4 6-3v-5" />
+      <path d="M22 10v6" />
+    </svg>
+  );
+}
+

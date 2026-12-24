@@ -3,6 +3,7 @@ import { DIFFICULTY_META, DIFFICULTY_ORDER, type DifficultyTier } from '../engin
 import type { ActiveGame, StatsMap } from '../types/game';
 import { formatTimerClock, formatTimerCompact } from '../utils/formatTime';
 import {
+  AcademyIcon,
   CalendarIcon,
   ChartIcon,
   CheckIcon,
@@ -10,17 +11,20 @@ import {
   ImportIcon,
   PaletteIcon,
 } from './Icons';
+import { ACADEMY_LESSONS } from '../academy/lessons';
 
 interface HomeViewProps {
   activeGame: ActiveGame | null;
   stats: StatsMap;
   todayStr: string;
   dailyCompleted: string[];
+  masteredLessonsCount: number;
   generatingTier: DifficultyTier | 'daily' | null;
   onResumeGame: () => void;
   onStartDifficulty: (tier: DifficultyTier) => void;
   onStartDaily: () => void;
   onImportPuzzle: (raw: string) => { ok: true } | { ok: false; error: string };
+  onOpenAcademy: () => void;
   onOpenSettings: () => void;
 }
 
@@ -29,11 +33,13 @@ export function HomeView({
   stats,
   todayStr,
   dailyCompleted,
+  masteredLessonsCount,
   generatingTier,
   onResumeGame,
   onStartDifficulty,
   onStartDaily,
   onImportPuzzle,
+  onOpenAcademy,
   onOpenSettings,
 }: HomeViewProps) {
   const [showStats, setShowStats] = useState(false);
@@ -75,6 +81,14 @@ export function HomeView({
         </div>
 
         <div className="home-header-actions">
+          <button
+            type="button"
+            className="header-icon-btn"
+            onClick={onOpenAcademy}
+            aria-label="Technique Academy"
+          >
+            <AcademyIcon className="icon-md" />
+          </button>
           <button
             type="button"
             className="header-icon-btn"
@@ -146,6 +160,25 @@ export function HomeView({
           <span className="daily-card__go">
             {generatingTier === 'daily' ? '…' : 'Play'}
           </span>
+        </button>
+
+        <button
+          type="button"
+          className="daily-card academy-entry-card"
+          onClick={onOpenAcademy}
+        >
+          <div className="daily-card__icon">
+            <AcademyIcon className="icon-md" />
+          </div>
+          <div className="daily-card__copy">
+            <span className="daily-card__title">
+              Technique Academy • {masteredLessonsCount}/{ACADEMY_LESSONS.length}
+            </span>
+            <span className="daily-card__sub">
+              Interactive proofs &amp; drills: X-Wing, XY-Wing, Coloring, Chains &amp; more
+            </span>
+          </div>
+          <span className="daily-card__go">Learn</span>
         </button>
 
         <div className="tier-list-header">

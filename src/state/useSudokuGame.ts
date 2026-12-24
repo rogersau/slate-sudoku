@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   PEERS,
+  applyIsomorphism,
   bit,
   cellLabel,
   computeCandidates,
@@ -8,10 +9,13 @@ import {
   findNextStep,
   generateDailyPuzzle,
   generatePuzzleForTier,
+  gradePuzzle,
   importCustomPuzzle,
+  parsePuzzleString,
   popcount,
   type DifficultyTier,
   type GeneratedPuzzle,
+  type TechniqueId,
 } from '../engine';
 import { applyThemeToDocument } from '../themes';
 import type { ActiveGame, ActiveHint, GameSettings, StatsMap } from '../types/game';
@@ -19,17 +23,19 @@ import type { WorkerPayload, WorkerRequest, WorkerResponse } from '../workers/ge
 import {
   loadActiveGame,
   loadDailyCompleted,
+  loadMasteredLessons,
   loadSettings,
   loadStats,
   loadUsedBankIndices,
   markDailyCompleted,
+  markLessonMastered,
   recordUsedBankIndex,
   saveActiveGame,
   saveSettings,
   saveStats,
 } from './storage';
 
-export type ScreenView = 'home' | 'game';
+export type ScreenView = 'home' | 'game' | 'academy';
 
 export function getTodayDateString(): string {
   const now = new Date();
@@ -67,6 +73,8 @@ export function useSudokuGame() {
   const [settings, setSettings] = useState<GameSettings>(() => loadSettings());
   const [stats, setStats] = useState<StatsMap>(() => loadStats());
   const [dailyCompleted, setDailyCompleted] = useState<string[]>(() => loadDailyCompleted());
+  const [masteredLessons, setMasteredLessons] = useState<string[]>(() => loadMasteredLessons());
+  const [academyLessonId, setAcademyLessonId] = useState<TechniqueId | null>(null);
   const [game, setGame] = useState<ActiveGame | null>(() => loadActiveGame());
   const [screen, setScreen] = useState<ScreenView>(() => (loadActiveGame() ? 'game' : 'home'));
 
@@ -234,6 +242,34 @@ export function useSudokuGame() {
     },
     [launchGame]
   );
+
+  const startPracticePuzzleFromSeed = useCallback(
+    (puzzleStr: string, solutionStr: string, techniqueLabel: string) => {
+      const transformed = applyIsomorphism(puzzleStr, solutionStr, Math.random);
+      const board = parsePuzzleString(transformed.puzzle);
+      if (!board) return;
+      const grade = gradePuzzle(board, { allowForcingChains: true, verifyUniqueness: false });
+      launchGame({
+        id: `practice-${Date.now().toString(36)}`,
+        puzzle: transformed.puzzle,
+        solution: transformed.solution,
+        tier: grade.tier,
+        grade,
+        source: 'bank',
+        seedLabel: `Practice • ${techniqueLabel}`,
+      });
+    },
+    [launchGame]
+  );
+
+  const openAcademy = useCallback((lessonId: TechniqueId | null = null) => {
+    setAcademyLessonId(lessonId);
+    setScreen('academy');
+  }, []);
+
+  const recordMasteredLesson = useCallback((techniqueId: TechniqueId) => {
+    setMasteredLessons(markLessonMastered(techniqueId));
+  }, []);
 
   const updateSettings = useCallback((patch: Partial<GameSettings>) => {
     setSettings((prev) => ({ ...prev, ...patch }));
@@ -644,12 +680,31 @@ export function useSudokuGame() {
     setActiveHint(null);
   }, [activeHint, checkWinAndFinalize, game, settings.autoClearNotes, showToast]);
 
+  const advanceHintStage = useCallback(() => {
+    setActiveHint((prev) => {
+      if (!prev || prev.isErrorWarning || prev.isNightmareFallback || !prev.step) return prev;
+      if (prev.stage === 1) {
+        const w = prev.step.visual?.walkthrough;
+        const stage2Msg = w && w.length >= 2 ? `${w[0]!.text} ${w[1]!.text}` : prev.step.description;
+        return { ...prev, stage: 2, message: stage2Msg };
+      }
+      if (prev.stage === 2) {
+        return { ...prev, stage: 3, message: prev.step.description };
+      }
+      return prev;
+    });
+  }, []);
+
   const handleHintTap = useCallback(() => {
     if (!game || game.completed || paused) return;
 
-    // Second tap on Hint applies the currently displayed logical step!
+    // Progressive 3-stage coach: Stage 1 (Nudge) -> Stage 2 (Visual Pattern) -> Stage 3 (Full Proof) -> Apply!
     if (activeHint) {
-      applyActiveHint();
+      if (activeHint.isErrorWarning || activeHint.isNightmareFallback || activeHint.stage >= 3) {
+        applyActiveHint();
+      } else {
+        advanceHintStage();
+      }
       return;
     }
 
@@ -673,6 +728,7 @@ export function useSudokuGame() {
           placements: [],
           eliminations: [],
         },
+        stage: 3,
         isErrorWarning: true,
         title: `${wrongCells.length} Incorrect ${wrongCells.length === 1 ? 'Entry' : 'Entries'}`,
         message: `Highlighted ${wrongCells.length === 1 ? 'cell conflicts' : 'cells conflict'} with the unique solution. Tap Apply to clear ${wrongCells.length === 1 ? 'it' : 'them'}.`,
@@ -690,7 +746,6 @@ export function useSudokuGame() {
       }
       const trueBit = bit(Number(game.solution[i]));
       const playerNote = game.notes[i]!;
-      // Use player's valid reduced pencil marks so hints chain cleanly across elimination steps!
       if (playerNote !== 0 && (playerNote & rawCands[i]! & trueBit) !== 0) {
         effectiveCands[i] = rawCands[i]! & playerNote;
       } else {
@@ -703,15 +758,18 @@ export function useSudokuGame() {
 
     if (step) {
       if (step.digit) setHighlightedDigit(step.digit);
+      // Singles start straight at Stage 2/3; advanced techniques start at Stage 1 (Nudge) so player can spot it first!
+      const isBasic = step.score <= 20;
       setActiveHint({
         step,
+        stage: isBasic ? 3 : 1,
         title: step.name,
-        message: step.description,
+        message: isBasic ? step.description : (step.nudge ?? step.description),
       });
       return;
     }
 
-    // Nightmare-class fallback (beyond single-level forcing chains): pick tightest open cell
+    // Nightmare-class fallback
     let bestCell = -1;
     let bestCnt = 10;
     for (let i = 0; i < 81; i++) {
@@ -737,6 +795,7 @@ export function useSudokuGame() {
           placements: [{ cell: bestCell, digit }],
           eliminations: [],
         },
+        stage: 3,
         isNightmareFallback: true,
         fallbackCell: bestCell,
         fallbackDigit: digit,
@@ -744,7 +803,7 @@ export function useSudokuGame() {
         message: `Requires multi-layer forcing chains. ${cellLabel(bestCell)} resolves to ${digit}.`,
       });
     }
-  }, [activeHint, applyActiveHint, game, paused]);
+  }, [activeHint, advanceHintStage, applyActiveHint, game, paused]);
 
   // Derived remaining counts for digits 1..9
   const remainingCounts = useMemo(() => {
@@ -863,6 +922,11 @@ export function useSudokuGame() {
     updateSettings,
     stats,
     dailyCompleted,
+    masteredLessons,
+    academyLessonId,
+    setAcademyLessonId,
+    openAcademy,
+    recordMasteredLesson,
     selectedCell,
     highlightedDigit,
     lockedTool,
@@ -880,6 +944,7 @@ export function useSudokuGame() {
     startNewGame,
     startDailyGame,
     startImportedGame,
+    startPracticePuzzleFromSeed,
     handleCellTap,
     handleDigitTap,
     handleEraseTap,
@@ -888,6 +953,7 @@ export function useSudokuGame() {
     handleAutoFillCandidates,
     handleClearNotes,
     handleHintTap,
+    advanceHintStage,
     applyActiveHint,
   };
 }

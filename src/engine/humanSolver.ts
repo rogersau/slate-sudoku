@@ -15,7 +15,15 @@ import {
   sees,
 } from './peers';
 import { computeCandidates, countSolutions } from './fastSolver';
-import type { CellDigit, DifficultyTier, GradeResult, SolveStep, TechniqueId } from './types';
+import type {
+  CandidateHighlight,
+  CellDigit,
+  DifficultyTier,
+  GradeResult,
+  SolveStep,
+  TechniqueId,
+  VisualLink,
+} from './types';
 
 export interface SolverBoardState {
   board: Uint8Array;
@@ -89,12 +97,21 @@ function findFullHouse(state: SolverBoardState): SolveStep | null {
           name: 'Full House',
           tier: 'easy',
           score: 4,
+          nudge: `Look at ${unit.label} — only one open cell remains.`,
           description: `${cellLabel(emptyCell)} is the last open cell in ${unit.label}, so it must be ${d}.`,
           focusCells: [emptyCell],
           secondaryCells: unit.cells.filter((x) => x !== emptyCell),
           digit: d,
           placements: [{ cell: emptyCell, digit: d }],
           eliminations: [],
+          visual: {
+            unitHighlights: [{ kind: unit.kind, index: unit.unitNumber, role: 'base' }],
+            candidateHighlights: [{ cell: emptyCell, digit: d, role: 'place' }],
+            walkthrough: [
+              { label: 'Spot the house', text: `${unit.label} has 8 of its 9 digits filled.` },
+              { label: 'Place missing digit', text: `The only missing digit is ${d}, so ${cellLabel(emptyCell)} = ${d}.` },
+            ],
+          },
         };
       }
     }
@@ -103,7 +120,6 @@ function findFullHouse(state: SolverBoardState): SolveStep | null {
 }
 
 function findHiddenSingle(state: SolverBoardState): SolveStep | null {
-  // Check boxes first (most natural human scan), then rows and columns
   const unitOrder = [
     ...ALL_UNITS.filter((u) => u.kind === 'box'),
     ...ALL_UNITS.filter((u) => u.kind === 'row'),
@@ -128,12 +144,21 @@ function findHiddenSingle(state: SolverBoardState): SolveStep | null {
           name: 'Hidden Single',
           tier: 'easy',
           score: unit.kind === 'box' ? 12 : 14,
+          nudge: `Highlight ${d} and scan ${unit.label} — only one spot can hold it.`,
           description: `${d} can only go in ${cellLabel(target)} within ${unit.label}.`,
           focusCells: [target],
           secondaryCells: unit.cells.filter((x) => x !== target && state.board[x] === 0),
           digit: d,
           placements: [{ cell: target, digit: d }],
           eliminations: [],
+          visual: {
+            unitHighlights: [{ kind: unit.kind, index: unit.unitNumber, role: 'base' }],
+            candidateHighlights: [{ cell: target, digit: d, role: 'place' }],
+            walkthrough: [
+              { label: 'Scan the unit', text: `Check every open cell in ${unit.label} for digit ${d}.` },
+              { label: 'Only home', text: `Every other open cell in ${unit.label} is blocked, forcing ${cellLabel(target)} = ${d}.` },
+            ],
+          },
         };
       }
     }
@@ -150,12 +175,20 @@ function findNakedSingle(state: SolverBoardState): SolveStep | null {
         name: 'Naked Single',
         tier: 'easy',
         score: 10,
+        nudge: `Check ${cellLabel(i)} — all other 8 digits already see it.`,
         description: `${cellLabel(i)} has only one remaining candidate: ${d}.`,
         focusCells: [i],
         secondaryCells: [],
         digit: d,
         placements: [{ cell: i, digit: d }],
         eliminations: [],
+        visual: {
+          candidateHighlights: [{ cell: i, digit: d, role: 'place' }],
+          walkthrough: [
+            { label: 'Check peers', text: `Eight digits already appear in ${cellLabel(i)}'s row, column, or box.` },
+            { label: 'Last candidate', text: `Only ${d} can fit in ${cellLabel(i)}.` },
+          ],
+        },
       };
     }
   }
@@ -186,17 +219,38 @@ function findLockedCandidatesPointing(state: SolverBoardState): SolveStep | null
           }
         }
         if (elims.length > 0) {
+          const links: VisualLink[] = [];
+          for (let k = 0; k < positions.length - 1; k++) {
+            links.push({ fromCell: positions[k]!, toCell: positions[k + 1]!, kind: 'strong', digit: d });
+          }
           return {
             technique: 'pointing',
             name: 'Locked Candidates (Pointing)',
             tier: 'medium',
             score: 50,
+            nudge: `Look at digit ${d} inside Box ${b + 1} — every spot lines up on one row.`,
             description: `In Box ${b + 1}, all candidates for ${d} lie on Row ${firstRow + 1} (${formatCellList(positions)}), removing ${d} from ${formatCellList(elims.map((e) => e.cell))}.`,
             focusCells: positions,
             secondaryCells: elims.map((e) => e.cell),
             digit: d,
             placements: [],
             eliminations: elims,
+            visual: {
+              unitHighlights: [
+                { kind: 'box', index: b, role: 'base' },
+                { kind: 'row', index: firstRow, role: 'cover' },
+              ],
+              links,
+              candidateHighlights: [
+                ...positions.map((cell) => ({ cell, digit: d, role: 'primary' as const })),
+                ...elims.map((e) => ({ cell: e.cell, digit: d, role: 'eliminate' as const })),
+              ],
+              walkthrough: [
+                { label: '1. Spot the lock', text: `In Box ${b + 1}, digit ${d} can only go in ${formatCellList(positions)} — all on Row ${firstRow + 1}.` },
+                { label: '2. Why it works', text: `Since Box ${b + 1} MUST place its ${d} on Row ${firstRow + 1}, Row ${firstRow + 1}'s ${d} is claimed by Box ${b + 1}.` },
+                { label: '3. Eliminate', text: `Remove ${d} from the rest of Row ${firstRow + 1}: ${formatCellList(elims.map((e) => e.cell))}.` },
+              ],
+            },
           };
         }
       }
@@ -210,17 +264,38 @@ function findLockedCandidatesPointing(state: SolverBoardState): SolveStep | null
           }
         }
         if (elims.length > 0) {
+          const links: VisualLink[] = [];
+          for (let k = 0; k < positions.length - 1; k++) {
+            links.push({ fromCell: positions[k]!, toCell: positions[k + 1]!, kind: 'strong', digit: d });
+          }
           return {
             technique: 'pointing',
             name: 'Locked Candidates (Pointing)',
             tier: 'medium',
             score: 50,
+            nudge: `Look at digit ${d} inside Box ${b + 1} — every spot lines up on one column.`,
             description: `In Box ${b + 1}, all candidates for ${d} lie on Col ${firstCol + 1} (${formatCellList(positions)}), removing ${d} from ${formatCellList(elims.map((e) => e.cell))}.`,
             focusCells: positions,
             secondaryCells: elims.map((e) => e.cell),
             digit: d,
             placements: [],
             eliminations: elims,
+            visual: {
+              unitHighlights: [
+                { kind: 'box', index: b, role: 'base' },
+                { kind: 'col', index: firstCol, role: 'cover' },
+              ],
+              links,
+              candidateHighlights: [
+                ...positions.map((cell) => ({ cell, digit: d, role: 'primary' as const })),
+                ...elims.map((e) => ({ cell: e.cell, digit: d, role: 'eliminate' as const })),
+              ],
+              walkthrough: [
+                { label: '1. Spot the lock', text: `In Box ${b + 1}, digit ${d} is confined to ${formatCellList(positions)} — all on Col ${firstCol + 1}.` },
+                { label: '2. Why it works', text: `Box ${b + 1} must put ${d} in Col ${firstCol + 1}, so no other cell in Col ${firstCol + 1} can hold ${d}.` },
+                { label: '3. Eliminate', text: `Remove ${d} from ${formatCellList(elims.map((e) => e.cell))}.` },
+              ],
+            },
           };
         }
       }
@@ -250,17 +325,38 @@ function findLockedCandidatesClaiming(state: SolverBoardState): SolveStep | null
           }
         }
         if (elims.length > 0) {
+          const links: VisualLink[] = [];
+          for (let k = 0; k < positions.length - 1; k++) {
+            links.push({ fromCell: positions[k]!, toCell: positions[k + 1]!, kind: 'strong', digit: d });
+          }
           return {
             technique: 'claiming',
             name: 'Locked Candidates (Claiming)',
             tier: 'medium',
             score: 50,
+            nudge: `Check ${unit.label} for digit ${d} — all its options fall inside Box ${box + 1}.`,
             description: `In ${unit.label}, ${d} is locked inside Box ${box + 1} (${formatCellList(positions)}), removing ${d} from ${formatCellList(elims.map((e) => e.cell))}.`,
             focusCells: positions,
             secondaryCells: elims.map((e) => e.cell),
             digit: d,
             placements: [],
             eliminations: elims,
+            visual: {
+              unitHighlights: [
+                { kind: unit.kind, index: unit.unitNumber, role: 'base' },
+                { kind: 'box', index: box, role: 'cover' },
+              ],
+              links,
+              candidateHighlights: [
+                ...positions.map((cell) => ({ cell, digit: d, role: 'primary' as const })),
+                ...elims.map((e) => ({ cell: e.cell, digit: d, role: 'eliminate' as const })),
+              ],
+              walkthrough: [
+                { label: '1. Spot the claim', text: `Every spot for ${d} in ${unit.label} (${formatCellList(positions)}) sits inside Box ${box + 1}.` },
+                { label: '2. Why it works', text: `${unit.label} MUST place its ${d} in one of those cells, which already satisfies Box ${box + 1}'s ${d}.` },
+                { label: '3. Eliminate', text: `Remove ${d} from the rest of Box ${box + 1}: ${formatCellList(elims.map((e) => e.cell))}.` },
+              ],
+            },
           };
         }
       }
@@ -300,17 +396,37 @@ function findNakedSubset(state: SolverBoardState, size: 2 | 3 | 4): SolveStep | 
           }
         }
         if (elims.length > 0) {
-          const digitsStr = maskToDigits(unionMask).join(', ');
+          const digits = maskToDigits(unionMask);
+          const digitsStr = digits.join(', ');
+          const candHighlights: CandidateHighlight[] = [];
+          for (const c of chosen) {
+            for (const d of maskToDigits(state.cands[c]!)) {
+              candHighlights.push({ cell: c, digit: d, role: 'primary' });
+            }
+          }
+          for (const e of elims) {
+            candHighlights.push({ cell: e.cell, digit: e.digit, role: 'eliminate' });
+          }
           return {
             technique: info.id,
             name: info.name,
             tier: info.tier,
             score: info.score,
+            nudge: `Look inside ${unit.label} for ${size} cells sharing only ${size} candidates.`,
             description: `${formatCellList(chosen)} in ${unit.label} form a ${info.name} on {${digitsStr}}, removing them from ${formatCellList([...new Set(elims.map((e) => e.cell))])}.`,
             focusCells: [...chosen],
             secondaryCells: [...new Set(elims.map((e) => e.cell))],
             placements: [],
             eliminations: elims,
+            visual: {
+              unitHighlights: [{ kind: unit.kind, index: unit.unitNumber, role: 'base' }],
+              candidateHighlights: candHighlights,
+              walkthrough: [
+                { label: '1. Spot the subset', text: `In ${unit.label}, the ${size} cells ${formatCellList(chosen)} contain ONLY digits from {${digitsStr}}.` },
+                { label: '2. Why it works', text: `${size} cells competing for ${size} digits must consume all ${size} of {${digitsStr}} among themselves.` },
+                { label: '3. Eliminate', text: `Remove {${digitsStr}} from every other open cell in ${unit.label}.` },
+              ],
+            },
           };
         }
         return null;
@@ -343,7 +459,6 @@ function findHiddenSubset(state: SolverBoardState, size: 2 | 3 | 4): SolveStep |
   const info = techMap[size];
 
   for (const unit of ALL_UNITS) {
-    // Digit -> bitmask of cell positions 0..8 inside unit
     const digitPos: Array<{ digit: number; posMask: number }> = [];
     for (let d = 1; d <= 9; d++) {
       const m = bit(d);
@@ -371,28 +486,45 @@ function findHiddenSubset(state: SolverBoardState, size: 2 | 3 | 4): SolveStep |
 
         const cells: number[] = [];
         const elims: CellDigit[] = [];
+        const candHighlights: CandidateHighlight[] = [];
         for (let idx = 0; idx < 9; idx++) {
           if ((unionPos & (1 << idx)) === 0) continue;
           const cell = unit.cells[idx]!;
           cells.push(cell);
+          const kept = state.cands[cell]! & digitMask;
+          for (const d of maskToDigits(kept)) {
+            candHighlights.push({ cell, digit: d, role: 'primary' });
+          }
           const extra = state.cands[cell]! & ~digitMask;
           if (extra !== 0) {
             for (const d of maskToDigits(extra)) {
               elims.push({ cell, digit: d });
+              candHighlights.push({ cell, digit: d, role: 'eliminate' });
             }
           }
         }
         if (elims.length > 0) {
+          const digitsStr = chosenDigits.join(', ');
           return {
             technique: info.id,
             name: info.name,
             tier: info.tier,
             score: info.score,
-            description: `Digits {${chosenDigits.join(', ')}} in ${unit.label} can only appear in ${formatCellList(cells)}, clearing other candidates from those cells.`,
+            nudge: `In ${unit.label}, ${size} digits are restricted to the exact same ${size} cells.`,
+            description: `Digits {${digitsStr}} in ${unit.label} can only appear in ${formatCellList(cells)}, clearing other candidates from those cells.`,
             focusCells: cells,
             secondaryCells: [],
             placements: [],
             eliminations: elims,
+            visual: {
+              unitHighlights: [{ kind: unit.kind, index: unit.unitNumber, role: 'base' }],
+              candidateHighlights: candHighlights,
+              walkthrough: [
+                { label: '1. Spot restricted digits', text: `In ${unit.label}, digits {${digitsStr}} appear ONLY inside ${formatCellList(cells)}.` },
+                { label: '2. Why it works', text: `Because those ${size} digits have nowhere else to go in ${unit.label}, they lock those ${size} cells completely.` },
+                { label: '3. Prune extras', text: `Strip every candidate other than {${digitsStr}} from ${formatCellList(cells)}.` },
+              ],
+            },
           };
         }
         return null;
@@ -456,9 +588,11 @@ function findBasicFish(state: SolverBoardState, size: 2 | 3 | 4): SolveStep | nu
           const baseSet = new Set(chosen);
           const elims: CellDigit[] = [];
           const focusCells: number[] = [];
+          const coverIndices: number[] = [];
 
           for (let k = 0; k < 9; k++) {
             if ((unionCover & (1 << k)) === 0) continue;
+            coverIndices.push(k);
             for (let l = 0; l < 9; l++) {
               const cell = byRow ? l * 9 + k : k * 9 + l;
               if ((state.cands[cell]! & m) === 0) continue;
@@ -473,19 +607,55 @@ function findBasicFish(state: SolverBoardState, size: 2 | 3 | 4): SolveStep | nu
           if (elims.length > 0) {
             const baseLabel = byRow ? 'Rows' : 'Cols';
             const coverLabel = byRow ? 'Cols' : 'Rows';
+            const baseKind = byRow ? ('row' as const) : ('col' as const);
+            const coverKind = byRow ? ('col' as const) : ('row' as const);
             const baseNums = chosen.map((x) => x + 1).join(', ');
-            const coverNums = maskToDigits(unionCover).join(', ');
+            const coverNums = coverIndices.map((x) => x + 1).join(', ');
+
+            const links: VisualLink[] = [];
+            for (const bLine of chosen) {
+              const lineCells = focusCells.filter((c) => (byRow ? ROW_OF[c] === bLine : COL_OF[c] === bLine));
+              for (let i = 0; i < lineCells.length - 1; i++) {
+                links.push({ fromCell: lineCells[i]!, toCell: lineCells[i + 1]!, kind: 'fish', digit: d });
+              }
+            }
+            if (size === 2) {
+              for (const cLine of coverIndices) {
+                const lineCells = focusCells.filter((c) => (byRow ? COL_OF[c] === cLine : ROW_OF[c] === cLine));
+                if (lineCells.length === 2) {
+                  links.push({ fromCell: lineCells[0]!, toCell: lineCells[1]!, kind: 'weak', digit: d });
+                }
+              }
+            }
+
             return {
               technique: info.id,
               name: info.name,
               tier: info.tier,
               score: info.score,
+              nudge: `Highlight digit ${d} and scan ${baseLabel} for ${size} lines aligned on the same ${size} ${coverLabel}.`,
               description: `${info.name} on ${d} in ${baseLabel} ${baseNums} (${coverLabel} ${coverNums}) eliminates ${d} from ${formatCellList(elims.map((e) => e.cell))}.`,
               focusCells,
               secondaryCells: elims.map((e) => e.cell),
               digit: d,
               placements: [],
               eliminations: elims,
+              visual: {
+                unitHighlights: [
+                  ...chosen.map((idx) => ({ kind: baseKind, index: idx, role: 'base' as const })),
+                  ...coverIndices.map((idx) => ({ kind: coverKind, index: idx, role: 'cover' as const })),
+                ],
+                links,
+                candidateHighlights: [
+                  ...focusCells.map((cell) => ({ cell, digit: d, role: 'primary' as const })),
+                  ...elims.map((e) => ({ cell: e.cell, digit: d, role: 'eliminate' as const })),
+                ],
+                walkthrough: [
+                  { label: '1. Spot the fish', text: `In ${baseLabel} ${baseNums}, digit ${d} ONLY appears inside ${coverLabel} ${coverNums}.` },
+                  { label: '2. Pigeonhole lock', text: `Those ${size} ${baseLabel} need ${size} copies of ${d} across exactly ${size} ${coverLabel} — so every cover line gets its ${d} from the fish.` },
+                  { label: '3. Eliminate', text: `Remove ${d} from all other cells in ${coverLabel} ${coverNums}: ${formatCellList(elims.map((e) => e.cell))}.` },
+                ],
+              },
             };
           }
           return null;
@@ -511,7 +681,7 @@ function findBasicFish(state: SolverBoardState, size: 2 | 3 | 4): SolveStep | nu
 }
 
 // ============================================================================
-// TIER 4: SINGLE-DIGIT WINGS (Expert) — Skyscraper, 2-String Kite, Empty Rectangle
+// TIER 4: SINGLE-DIGIT WINGS (Expert)
 // ============================================================================
 
 function findSkyscraper(state: SolverBoardState): SolveStep | null {
@@ -540,7 +710,6 @@ function findSkyscraper(state: SolverBoardState): SolveStep | null {
           const p1 = pairs[i]!;
           const p2 = pairs[j]!;
 
-          // Match exactly one aligned base endpoint
           let base1 = -1;
           let base2 = -1;
           let roof1 = -1;
@@ -577,17 +746,39 @@ function findSkyscraper(state: SolverBoardState): SolveStep | null {
             }
           }
           if (elims.length > 0) {
+            const lineWord = byRow ? 'rows' : 'columns';
+            const alignWord = byRow ? `Col ${COL_OF[base1]! + 1}` : `Row ${ROW_OF[base1]! + 1}`;
             return {
               technique: 'skyscraper',
               name: 'Skyscraper',
               tier: 'expert',
               score: 160,
+              nudge: `Highlight ${d} and look for two ${lineWord} with exact 2 candidates that align on one side.`,
               description: `Skyscraper on ${d} with base ${cellLabel(base1)}–${cellLabel(base2)} and roof ${cellLabel(roof1)} & ${cellLabel(roof2)} eliminates ${d} from ${formatCellList(elims.map((e) => e.cell))}.`,
               focusCells: [roof1, roof2],
               secondaryCells: [base1, base2],
               digit: d,
               placements: [],
               eliminations: elims,
+              visual: {
+                links: [
+                  { fromCell: roof1, toCell: base1, kind: 'strong', digit: d },
+                  { fromCell: base1, toCell: base2, kind: 'weak', digit: d },
+                  { fromCell: base2, toCell: roof2, kind: 'strong', digit: d },
+                ],
+                candidateHighlights: [
+                  { cell: roof1, digit: d, role: 'primary' },
+                  { cell: roof2, digit: d, role: 'primary' },
+                  { cell: base1, digit: d, role: 'secondary' },
+                  { cell: base2, digit: d, role: 'secondary' },
+                  ...elims.map((e) => ({ cell: e.cell, digit: d, role: 'eliminate' as const })),
+                ],
+                walkthrough: [
+                  { label: '1. Spot the towers', text: `Two strong pairs for ${d} (${cellLabel(base1)}–${cellLabel(roof1)} and ${cellLabel(base2)}–${cellLabel(roof2)}) share a base in ${alignWord}.` },
+                  { label: '2. Trace the chain', text: `Both base cells (${cellLabel(base1)}, ${cellLabel(base2)}) can't be ${d} together. So at least one roof — ${cellLabel(roof1)} or ${cellLabel(roof2)} — MUST be ${d}.` },
+                  { label: '3. Eliminate', text: `Any cell seeing BOTH roofs (${formatCellList(elims.map((e) => e.cell))}) cannot be ${d}.` },
+                ],
+              },
             };
           }
         }
@@ -624,7 +815,6 @@ function findTwoStringKite(state: SolverBoardState): SolveStep | null {
         ];
         for (const [inBoxR, inBoxC, freeR, freeC] of combos) {
           if (BOX_OF[inBoxR] !== BOX_OF[inBoxC]) continue;
-          // At least one of freeR or freeC must be d
           const elims: CellDigit[] = [];
           for (let cell = 0; cell < 81; cell++) {
             if (cell === inBoxR || cell === inBoxC || cell === freeR || cell === freeC) continue;
@@ -633,17 +823,39 @@ function findTwoStringKite(state: SolverBoardState): SolveStep | null {
             }
           }
           if (elims.length > 0) {
+            const boxIdx = BOX_OF[inBoxR]!;
             return {
               technique: 'two-string-kite',
               name: '2-String Kite',
               tier: 'expert',
               score: 170,
-              description: `2-String Kite on ${d} linked in Box ${BOX_OF[inBoxR]! + 1} (${cellLabel(inBoxR)}, ${cellLabel(inBoxC)}) with ends ${cellLabel(freeR)} & ${cellLabel(freeC)} removes ${d} from ${formatCellList(elims.map((e) => e.cell))}.`,
+              nudge: `Highlight ${d} — a row pair and a column pair meet inside Box ${boxIdx + 1}.`,
+              description: `2-String Kite on ${d} linked in Box ${boxIdx + 1} (${cellLabel(inBoxR)}, ${cellLabel(inBoxC)}) with ends ${cellLabel(freeR)} & ${cellLabel(freeC)} removes ${d} from ${formatCellList(elims.map((e) => e.cell))}.`,
               focusCells: [freeR, freeC],
               secondaryCells: [inBoxR, inBoxC],
               digit: d,
               placements: [],
               eliminations: elims,
+              visual: {
+                unitHighlights: [{ kind: 'box', index: boxIdx, role: 'base' }],
+                links: [
+                  { fromCell: freeR, toCell: inBoxR, kind: 'strong', digit: d },
+                  { fromCell: inBoxR, toCell: inBoxC, kind: 'weak', digit: d },
+                  { fromCell: inBoxC, toCell: freeC, kind: 'strong', digit: d },
+                ],
+                candidateHighlights: [
+                  { cell: freeR, digit: d, role: 'primary' },
+                  { cell: freeC, digit: d, role: 'primary' },
+                  { cell: inBoxR, digit: d, role: 'secondary' },
+                  { cell: inBoxC, digit: d, role: 'secondary' },
+                  ...elims.map((e) => ({ cell: e.cell, digit: d, role: 'eliminate' as const })),
+                ],
+                walkthrough: [
+                  { label: '1. Spot the strings', text: `Two strong pairs for ${d} (one in Row ${ROW_OF[freeR]! + 1}, one in Col ${COL_OF[freeC]! + 1}) each have an end inside Box ${boxIdx + 1}.` },
+                  { label: '2. Box pinch', text: `${cellLabel(inBoxR)} and ${cellLabel(inBoxC)} share Box ${boxIdx + 1}, so they can't both be ${d}. Therefore at least one free tail (${cellLabel(freeR)} or ${cellLabel(freeC)}) MUST be ${d}.` },
+                  { label: '3. Eliminate', text: `Any cell seeing both tails (${formatCellList(elims.map((e) => e.cell))}) cannot be ${d}.` },
+                ],
+              },
             };
           }
         }
@@ -657,7 +869,6 @@ function findEmptyRectangle(state: SolverBoardState): SolveStep | null {
   for (let d = 1; d <= 9; d++) {
     const m = bit(d);
 
-    // Precompute conjugate pairs in rows & cols
     const rowLinks: Array<{ r: number; c1: number; c2: number }> = [];
     const colLinks: Array<{ c: number; r1: number; r2: number }> = [];
     for (let r = 0; r < 9; r++) {
@@ -684,7 +895,6 @@ function findEmptyRectangle(state: SolverBoardState): SolveStep | null {
         for (let dc = 0; dc < 3; dc++) {
           const erRow = br0 + dr;
           const erCol = bc0 + dc;
-          // Every candidate in box b must lie in erRow OR erCol
           let validER = true;
           let hasRowOnly = false;
           let hasColOnly = false;
@@ -700,12 +910,22 @@ function findEmptyRectangle(state: SolverBoardState): SolveStep | null {
           }
           if (!validER || !hasRowOnly || !hasColOnly) continue;
 
-          // Pair with strong link in a column outside box b
+          const erPivot = erRow * 9 + erCol;
+
           for (const link of colLinks) {
             if (link.c >= bc0 && link.c < bc0 + 3) continue;
             let otherRow = -1;
-            if (link.r1 === erRow && (link.r2 < br0 || link.r2 >= br0 + 3)) otherRow = link.r2;
-            else if (link.r2 === erRow && (link.r1 < br0 || link.r1 >= br0 + 3)) otherRow = link.r1;
+            let alignedCell = -1;
+            let freeCell = -1;
+            if (link.r1 === erRow && (link.r2 < br0 || link.r2 >= br0 + 3)) {
+              otherRow = link.r2;
+              alignedCell = link.r1 * 9 + link.c;
+              freeCell = link.r2 * 9 + link.c;
+            } else if (link.r2 === erRow && (link.r1 < br0 || link.r1 >= br0 + 3)) {
+              otherRow = link.r1;
+              alignedCell = link.r2 * 9 + link.c;
+              freeCell = link.r1 * 9 + link.c;
+            }
             if (otherRow === -1) continue;
 
             const target = otherRow * 9 + erCol;
@@ -715,22 +935,50 @@ function findEmptyRectangle(state: SolverBoardState): SolveStep | null {
                 name: 'Empty Rectangle',
                 tier: 'expert',
                 score: 185,
-                description: `Empty Rectangle on ${d} in Box ${b + 1} paired with Col ${link.c + 1} (${cellLabel(link.r1 * 9 + link.c)}, ${cellLabel(link.r2 * 9 + link.c)}) eliminates ${d} from ${cellLabel(target)}.`,
-                focusCells: [target, link.r1 * 9 + link.c, link.r2 * 9 + link.c],
+                nudge: `Look at digit ${d} in Box ${b + 1} (an L-shape) paired with a strong link in Col ${link.c + 1}.`,
+                description: `Empty Rectangle on ${d} in Box ${b + 1} paired with Col ${link.c + 1} (${cellLabel(alignedCell)}, ${cellLabel(freeCell)}) eliminates ${d} from ${cellLabel(target)}.`,
+                focusCells: [target, alignedCell, freeCell],
                 secondaryCells: bCells,
                 digit: d,
                 placements: [],
                 eliminations: [{ cell: target, digit: d }],
+                visual: {
+                  unitHighlights: [{ kind: 'box', index: b, role: 'base' }],
+                  links: [
+                    { fromCell: freeCell, toCell: alignedCell, kind: 'strong', digit: d },
+                    { fromCell: alignedCell, toCell: erPivot, kind: 'weak', digit: d },
+                    { fromCell: erPivot, toCell: target, kind: 'weak', digit: d },
+                  ],
+                  candidateHighlights: [
+                    { cell: freeCell, digit: d, role: 'primary' },
+                    { cell: alignedCell, digit: d, role: 'primary' },
+                    ...bCells.map((cell) => ({ cell, digit: d, role: 'secondary' as const })),
+                    { cell: target, digit: d, role: 'eliminate' },
+                  ],
+                  walkthrough: [
+                    { label: '1. Spot the L-shape', text: `In Box ${b + 1}, every ${d} sits on Row ${erRow + 1} or Col ${erCol + 1}. Meanwhile Col ${link.c + 1} has a strong pair (${cellLabel(alignedCell)}–${cellLabel(freeCell)}).` },
+                    { label: '2. Trace both cases', text: `If ${cellLabel(freeCell)} = ${d}, it directly sees ${cellLabel(target)}. If ${cellLabel(freeCell)} ≠ ${d}, then ${cellLabel(alignedCell)} = ${d}, wiping Row ${erRow + 1} in Box ${b + 1} and forcing Box ${b + 1}'s ${d} into Col ${erCol + 1}!` },
+                    { label: '3. Eliminate', text: `In both cases ${cellLabel(target)} sees a ${d}, so eliminate ${d} from ${cellLabel(target)}.` },
+                  ],
+                },
               };
             }
           }
 
-          // Pair with strong link in a row outside box b
           for (const link of rowLinks) {
             if (link.r >= br0 && link.r < br0 + 3) continue;
             let otherCol = -1;
-            if (link.c1 === erCol && (link.c2 < bc0 || link.c2 >= bc0 + 3)) otherCol = link.c2;
-            else if (link.c2 === erCol && (link.c1 < bc0 || link.c1 >= bc0 + 3)) otherCol = link.c1;
+            let alignedCell = -1;
+            let freeCell = -1;
+            if (link.c1 === erCol && (link.c2 < bc0 || link.c2 >= bc0 + 3)) {
+              otherCol = link.c2;
+              alignedCell = link.r * 9 + link.c1;
+              freeCell = link.r * 9 + link.c2;
+            } else if (link.c2 === erCol && (link.c1 < bc0 || link.c1 >= bc0 + 3)) {
+              otherCol = link.c1;
+              alignedCell = link.r * 9 + link.c2;
+              freeCell = link.r * 9 + link.c1;
+            }
             if (otherCol === -1) continue;
 
             const target = erRow * 9 + otherCol;
@@ -740,12 +988,32 @@ function findEmptyRectangle(state: SolverBoardState): SolveStep | null {
                 name: 'Empty Rectangle',
                 tier: 'expert',
                 score: 185,
-                description: `Empty Rectangle on ${d} in Box ${b + 1} paired with Row ${link.r + 1} (${cellLabel(link.r * 9 + link.c1)}, ${cellLabel(link.r * 9 + link.c2)}) eliminates ${d} from ${cellLabel(target)}.`,
-                focusCells: [target, link.r * 9 + link.c1, link.r * 9 + link.c2],
+                nudge: `Look at digit ${d} in Box ${b + 1} (an L-shape) paired with a strong link in Row ${link.r + 1}.`,
+                description: `Empty Rectangle on ${d} in Box ${b + 1} paired with Row ${link.r + 1} (${cellLabel(alignedCell)}, ${cellLabel(freeCell)}) eliminates ${d} from ${cellLabel(target)}.`,
+                focusCells: [target, alignedCell, freeCell],
                 secondaryCells: bCells,
                 digit: d,
                 placements: [],
                 eliminations: [{ cell: target, digit: d }],
+                visual: {
+                  unitHighlights: [{ kind: 'box', index: b, role: 'base' }],
+                  links: [
+                    { fromCell: freeCell, toCell: alignedCell, kind: 'strong', digit: d },
+                    { fromCell: alignedCell, toCell: erPivot, kind: 'weak', digit: d },
+                    { fromCell: erPivot, toCell: target, kind: 'weak', digit: d },
+                  ],
+                  candidateHighlights: [
+                    { cell: freeCell, digit: d, role: 'primary' },
+                    { cell: alignedCell, digit: d, role: 'primary' },
+                    ...bCells.map((cell) => ({ cell, digit: d, role: 'secondary' as const })),
+                    { cell: target, digit: d, role: 'eliminate' },
+                  ],
+                  walkthrough: [
+                    { label: '1. Spot the L-shape', text: `In Box ${b + 1}, every ${d} sits on Row ${erRow + 1} or Col ${erCol + 1}. Row ${link.r + 1} has a strong pair (${cellLabel(alignedCell)}–${cellLabel(freeCell)}).` },
+                    { label: '2. Trace both cases', text: `If ${cellLabel(freeCell)} = ${d}, it sees ${cellLabel(target)}. Otherwise ${cellLabel(alignedCell)} = ${d}, pushing Box ${b + 1}'s ${d} onto Row ${erRow + 1}, which also sees ${cellLabel(target)}.` },
+                    { label: '3. Eliminate', text: `Either way ${cellLabel(target)} cannot hold ${d}.` },
+                  ],
+                },
               };
             }
           }
@@ -803,12 +1071,33 @@ function findXYWing(state: SolverBoardState): SolveStep | null {
             name: 'XY-Wing',
             tier: 'extreme',
             score: 210,
+            nudge: `Look for a bivalue pivot cell with {${a},${b}} seeing two pincers that share ${cDigit}.`,
             description: `XY-Wing pivot ${cellLabel(pivot)} (${a},${b}) with pincers ${cellLabel(p1.cell)} (${a},${cDigit}) & ${cellLabel(p2.cell)} (${b},${cDigit}) eliminates ${cDigit} from ${formatCellList(elims.map((e) => e.cell))}.`,
             focusCells: [pivot, p1.cell, p2.cell],
             secondaryCells: elims.map((e) => e.cell),
             digit: cDigit,
             placements: [],
             eliminations: elims,
+            visual: {
+              links: [
+                { fromCell: pivot, toCell: p1.cell, kind: 'wing', digit: a },
+                { fromCell: pivot, toCell: p2.cell, kind: 'wing', digit: b },
+              ],
+              candidateHighlights: [
+                { cell: pivot, digit: a, role: 'primary' },
+                { cell: pivot, digit: b, role: 'primary' },
+                { cell: p1.cell, digit: a, role: 'secondary' },
+                { cell: p1.cell, digit: cDigit, role: 'colorA' },
+                { cell: p2.cell, digit: b, role: 'secondary' },
+                { cell: p2.cell, digit: cDigit, role: 'colorA' },
+                ...elims.map((e) => ({ cell: e.cell, digit: cDigit, role: 'eliminate' as const })),
+              ],
+              walkthrough: [
+                { label: '1. Spot pivot & pincers', text: `Pivot ${cellLabel(pivot)} holds {${a},${b}} and sees both pincers: ${cellLabel(p1.cell)} {${a},${cDigit}} and ${cellLabel(p2.cell)} {${b},${cDigit}}.` },
+                { label: '2. Test both pivot values', text: `If ${cellLabel(pivot)} = ${a}, then ${cellLabel(p1.cell)} becomes ${cDigit}. If ${cellLabel(pivot)} = ${b}, then ${cellLabel(p2.cell)} becomes ${cDigit}.` },
+                { label: '3. Eliminate Z', text: `One of the two pincers MUST be ${cDigit}, so eliminate ${cDigit} from every cell seeing both: ${formatCellList(elims.map((e) => e.cell))}.` },
+              ],
+            },
           };
         }
       }
@@ -851,17 +1140,41 @@ function findXYZWing(state: SolverBoardState): SolveStep | null {
           }
         }
         if (elims.length > 0) {
+          const x = lowestDigit(m1 ^ shared);
+          const y = lowestDigit(m2 ^ shared);
           return {
             technique: 'xyz-wing',
             name: 'XYZ-Wing',
             tier: 'extreme',
             score: 230,
+            nudge: `Look for a 3-candidate pivot {${maskToDigits(pMask).join(',')}} seeing two bivalue pincers.`,
             description: `XYZ-Wing pivot ${cellLabel(pivot)} (${maskToDigits(pMask).join(',')}) with ${cellLabel(p1)} & ${cellLabel(p2)} removes ${z} from ${formatCellList(elims.map((e) => e.cell))}.`,
             focusCells: [pivot, p1, p2],
             secondaryCells: elims.map((e) => e.cell),
             digit: z,
             placements: [],
             eliminations: elims,
+            visual: {
+              links: [
+                { fromCell: pivot, toCell: p1, kind: 'wing', digit: x },
+                { fromCell: pivot, toCell: p2, kind: 'wing', digit: y },
+              ],
+              candidateHighlights: [
+                { cell: pivot, digit: x, role: 'primary' },
+                { cell: pivot, digit: y, role: 'primary' },
+                { cell: pivot, digit: z, role: 'colorA' },
+                { cell: p1, digit: x, role: 'secondary' },
+                { cell: p1, digit: z, role: 'colorA' },
+                { cell: p2, digit: y, role: 'secondary' },
+                { cell: p2, digit: z, role: 'colorA' },
+                ...elims.map((e) => ({ cell: e.cell, digit: z, role: 'eliminate' as const })),
+              ],
+              walkthrough: [
+                { label: '1. Spot the 3-way wing', text: `Pivot ${cellLabel(pivot)} {${x},${y},${z}} sees pincers ${cellLabel(p1)} {${x},${z}} and ${cellLabel(p2)} {${y},${z}}.` },
+                { label: '2. All 3 outcomes place Z', text: `Whether pivot is ${x} (forces ${cellLabel(p1)} = ${z}), ${y} (forces ${cellLabel(p2)} = ${z}), or ${z} itself — one of the 3 wing cells MUST be ${z}.` },
+                { label: '3. Eliminate Z', text: `Remove ${z} from any cell seeing ALL THREE wing cells: ${formatCellList(elims.map((e) => e.cell))}.` },
+              ],
+            },
           };
         }
       }
@@ -877,7 +1190,6 @@ function findWWing(state: SolverBoardState): SolveStep | null {
   }
   if (bivalues.length < 2) return null;
 
-  // Precompute all strong links per digit
   const strongLinks: Array<Array<[number, number]>> = Array.from({ length: 10 }, () => []);
   for (let d = 1; d <= 9; d++) {
     const m = bit(d);
@@ -894,7 +1206,7 @@ function findWWing(state: SolverBoardState): SolveStep | null {
       const u = bivalues[i]!;
       const v = bivalues[j]!;
       if (state.cands[u] !== state.cands[v]) continue;
-      if (sees(u, v)) continue; // Naked pair territory
+      if (sees(u, v)) continue;
 
       const [d1, d2] = maskToDigits(state.cands[u]!) as [number, number];
 
@@ -903,7 +1215,6 @@ function findWWing(state: SolverBoardState): SolveStep | null {
         [d2, d1],
       ] as Array<[number, number]>) {
         const bitElim = bit(elimDigit);
-        // Check if any cells see both u and v and contain elimDigit
         const elims: CellDigit[] = [];
         for (let cell = 0; cell < 81; cell++) {
           if (cell === u || cell === v) continue;
@@ -915,18 +1226,49 @@ function findWWing(state: SolverBoardState): SolveStep | null {
 
         for (const [s1, s2] of strongLinks[linkDigit]!) {
           if (s1 === u || s1 === v || s2 === u || s2 === v) continue;
-          if ((sees(u, s1) && sees(v, s2)) || (sees(u, s2) && sees(v, s1))) {
+          let endU = -1;
+          let endV = -1;
+          if (sees(u, s1) && sees(v, s2)) {
+            endU = s1;
+            endV = s2;
+          } else if (sees(u, s2) && sees(v, s1)) {
+            endU = s2;
+            endV = s1;
+          }
+          if (endU !== -1 && endV !== -1) {
             return {
               technique: 'w-wing',
               name: 'W-Wing',
               tier: 'extreme',
               score: 245,
-              description: `W-Wing on {${d1},${d2}} at ${cellLabel(u)} & ${cellLabel(v)} linked by strong ${linkDigit} pair (${cellLabel(s1)}–${cellLabel(s2)}) removes ${elimDigit} from ${formatCellList(elims.map((e) => e.cell))}.`,
+              nudge: `Find two identical {${d1},${d2}} bivalue cells linked across the board by a strong ${linkDigit} pair.`,
+              description: `W-Wing on {${d1},${d2}} at ${cellLabel(u)} & ${cellLabel(v)} linked by strong ${linkDigit} pair (${cellLabel(endU)}–${cellLabel(endV)}) removes ${elimDigit} from ${formatCellList(elims.map((e) => e.cell))}.`,
               focusCells: [u, v],
-              secondaryCells: [s1, s2],
+              secondaryCells: [endU, endV],
               digit: elimDigit,
               placements: [],
               eliminations: elims,
+              visual: {
+                links: [
+                  { fromCell: u, toCell: endU, kind: 'weak', digit: linkDigit },
+                  { fromCell: endU, toCell: endV, kind: 'strong', digit: linkDigit },
+                  { fromCell: endV, toCell: v, kind: 'weak', digit: linkDigit },
+                ],
+                candidateHighlights: [
+                  { cell: u, digit: elimDigit, role: 'primary' },
+                  { cell: u, digit: linkDigit, role: 'secondary' },
+                  { cell: v, digit: elimDigit, role: 'primary' },
+                  { cell: v, digit: linkDigit, role: 'secondary' },
+                  { cell: endU, digit: linkDigit, role: 'colorA' },
+                  { cell: endV, digit: linkDigit, role: 'colorA' },
+                  ...elims.map((e) => ({ cell: e.cell, digit: elimDigit, role: 'eliminate' as const })),
+                ],
+                walkthrough: [
+                  { label: '1. Spot twin bivalues', text: `${cellLabel(u)} and ${cellLabel(v)} both have exact candidates {${d1},${d2}}, connected via a strong pair of ${linkDigit}s at ${cellLabel(endU)}–${cellLabel(endV)}.` },
+                  { label: '2. Why both can\'t be ' + linkDigit, text: `If both ${cellLabel(u)} and ${cellLabel(v)} were ${linkDigit}, they'd wipe out BOTH ${cellLabel(endU)} and ${cellLabel(endV)} — impossible for a strong link! So at least one twin MUST be ${elimDigit}.` },
+                  { label: '3. Eliminate', text: `Remove ${elimDigit} from every cell seeing both ${cellLabel(u)} and ${cellLabel(v)}: ${formatCellList(elims.map((e) => e.cell))}.` },
+                ],
+              },
             };
           }
         }
@@ -942,12 +1284,10 @@ function findUniqueRectangleType1(state: SolverBoardState): SolveStep | null {
       for (let c1 = 0; c1 < 9; c1++) {
         for (let c2 = c1 + 1; c2 < 9; c2++) {
           const corners = [r1 * 9 + c1, r1 * 9 + c2, r2 * 9 + c1, r2 * 9 + c2];
-          // Must span exact 2 boxes
           const boxes = new Set(corners.map((x) => BOX_OF[x]!));
           if (boxes.size !== 2) continue;
           if (corners.some((x) => state.board[x] !== 0)) continue;
 
-          // Count exact matching bivalue corners
           const bvs = corners.filter((x) => popcount(state.cands[x]!) === 2);
           if (bvs.length !== 3) continue;
           const pairMask = state.cands[bvs[0]!]!;
@@ -957,11 +1297,13 @@ function findUniqueRectangleType1(state: SolverBoardState): SolveStep | null {
           const roofMask = state.cands[roof]!;
           if ((roofMask & pairMask) === pairMask && roofMask !== pairMask) {
             const [a, b] = maskToDigits(pairMask) as [number, number];
+            const [tl, tr, bl, br] = corners as [number, number, number, number];
             return {
               technique: 'unique-rectangle',
               name: 'Unique Rectangle (Type 1)',
               tier: 'extreme',
               score: 255,
+              nudge: `Look for 4 corners across 2 boxes where 3 cells are exact {${a},${b}} pairs.`,
               description: `Unique Rectangle on {${a},${b}} across ${formatCellList(corners)} forces ${cellLabel(roof)} to avoid {${a},${b}} to keep a unique solution.`,
               focusCells: [roof],
               secondaryCells: bvs,
@@ -970,6 +1312,32 @@ function findUniqueRectangleType1(state: SolverBoardState): SolveStep | null {
                 { cell: roof, digit: a },
                 { cell: roof, digit: b },
               ],
+              visual: {
+                links: [
+                  { fromCell: tl, toCell: tr, kind: 'fish' },
+                  { fromCell: tr, toCell: br, kind: 'fish' },
+                  { fromCell: br, toCell: bl, kind: 'fish' },
+                  { fromCell: bl, toCell: tl, kind: 'fish' },
+                ],
+                candidateHighlights: [
+                  ...bvs.flatMap((cell) => [
+                    { cell, digit: a, role: 'secondary' as const },
+                    { cell, digit: b, role: 'secondary' as const },
+                  ]),
+                  { cell: roof, digit: a, role: 'eliminate' },
+                  { cell: roof, digit: b, role: 'eliminate' },
+                  ...maskToDigits(roofMask & ~pairMask).map((d) => ({
+                    cell: roof,
+                    digit: d,
+                    role: 'primary' as const,
+                  })),
+                ],
+                walkthrough: [
+                  { label: '1. Spot the deadly rectangle', text: `Three corners (${formatCellList(bvs)}) across 2 boxes hold ONLY {${a},${b}}, while the 4th corner ${cellLabel(roof)} holds {${maskToDigits(roofMask).join(',')}}.` },
+                  { label: '2. Uniqueness rule', text: `If ${cellLabel(roof)} took ${a} or ${b}, the 4 corners could swap ${a}↔${b} without breaking any row, col, or box — creating TWO valid solutions!` },
+                  { label: '3. Eliminate {A, B}', text: `Since every valid Sudoku has ONE unique solution, remove ${a} and ${b} from ${cellLabel(roof)}.` },
+                ],
+              },
             };
           }
         }
@@ -1029,12 +1397,25 @@ function findBugPlusOne(state: SolverBoardState): SolveStep | null {
     name: 'BUG+1',
     tier: 'extreme',
     score: 260,
+    nudge: `Almost every open cell is down to 2 candidates — check the single cell with 3 candidates.`,
     description: `All other open cells are bivalue; ${cellLabel(triCell)} must be ${targetDigit} to avoid a deadly Bivalue Universal Grave.`,
     focusCells: [triCell],
     secondaryCells: [],
     digit: targetDigit,
     placements: [{ cell: triCell, digit: targetDigit }],
     eliminations: [],
+    visual: {
+      candidateHighlights: digits.map((d) => ({
+        cell: triCell,
+        digit: d,
+        role: d === targetDigit ? ('place' as const) : ('secondary' as const),
+      })),
+      walkthrough: [
+        { label: '1. Spot the single trivalue cell', text: `Every unsolved cell has 2 candidates EXCEPT ${cellLabel(triCell)} {${digits.join(',')}}.` },
+        { label: '2. Avoid the BUG state', text: `If ${cellLabel(triCell)} weren't ${targetDigit}, every digit in every row/col/box would appear twice (a deadly 2-solution BUG).` },
+        { label: '3. Place the extra digit', text: `${targetDigit} appears 3 times in ${cellLabel(triCell)}'s row, col & box, so ${cellLabel(triCell)} MUST be ${targetDigit}.` },
+      ],
+    },
   };
 }
 
@@ -1072,6 +1453,7 @@ function findSimpleColoring(state: SolverBoardState): SolveStep | null {
       visited.add(start);
       const group0: number[] = [start];
       const group1: number[] = [];
+      const treeLinks: VisualLink[] = [];
 
       while (queue.length > 0) {
         const u = queue.shift()!;
@@ -1081,6 +1463,7 @@ function findSimpleColoring(state: SolverBoardState): SolveStep | null {
           if (!color.has(v)) {
             color.set(v, nextC);
             visited.add(v);
+            treeLinks.push({ fromCell: u, toCell: v, kind: 'strong', digit: d });
             if (nextC === 0) group0.push(v);
             else group1.push(v);
             queue.push(v);
@@ -1090,37 +1473,51 @@ function findSimpleColoring(state: SolverBoardState): SolveStep | null {
 
       if (group0.length + group1.length < 3) continue;
 
-      // Color Wrap: two nodes of same color see each other -> that color is false
       for (const [badGroup, otherGroup] of [
         [group0, group1],
         [group1, group0],
       ] as Array<[number[], number[]]>) {
-        let conflict = false;
-        for (let i = 0; i < badGroup.length && !conflict; i++) {
+        let conflictPair: [number, number] | null = null;
+        for (let i = 0; i < badGroup.length && !conflictPair; i++) {
           for (let j = i + 1; j < badGroup.length; j++) {
             if (sees(badGroup[i]!, badGroup[j]!)) {
-              conflict = true;
+              conflictPair = [badGroup[i]!, badGroup[j]!];
               break;
             }
           }
         }
-        if (conflict) {
+        if (conflictPair) {
           return {
             technique: 'simple-coloring',
             name: 'Simple Coloring (Wrap)',
             tier: 'diabolical',
             score: 320,
-            description: `Color Wrap on ${d}: two same-parity conjugate cells see each other, eliminating ${d} from ${formatCellList(badGroup)}.`,
+            nudge: `Color conjugate pairs of digit ${d} with two alternating colors — one color conflicts with itself!`,
+            description: `Color Wrap on ${d}: two same-parity conjugate cells (${cellLabel(conflictPair[0])}, ${cellLabel(conflictPair[1])}) see each other, eliminating ${d} from ${formatCellList(badGroup)}.`,
             focusCells: badGroup,
             secondaryCells: otherGroup,
             digit: d,
             placements: [],
             eliminations: badGroup.map((cell) => ({ cell, digit: d })),
+            visual: {
+              links: [
+                ...treeLinks,
+                { fromCell: conflictPair[0], toCell: conflictPair[1], kind: 'weak', digit: d },
+              ],
+              candidateHighlights: [
+                ...otherGroup.map((cell) => ({ cell, digit: d, role: 'colorA' as const })),
+                ...badGroup.map((cell) => ({ cell, digit: d, role: 'eliminate' as const })),
+              ],
+              walkthrough: [
+                { label: '1. 2-color strong links', text: `Connect conjugate pairs for ${d} and alternate Color A (cyan) and Color B (amber). Either ALL A are ${d} or ALL B are ${d}.` },
+                { label: '2. Spot the Color Wrap', text: `${cellLabel(conflictPair[0])} and ${cellLabel(conflictPair[1])} have the SAME color yet see each other — impossible!` },
+                { label: '3. Wipe the false color', text: `That entire color parity is false, eliminating ${d} from ${formatCellList(badGroup)}.` },
+              ],
+            },
           };
         }
       }
 
-      // Color Trap: uncolored cell sees both color 0 and color 1
       const elims: CellDigit[] = [];
       for (let cell = 0; cell < 81; cell++) {
         if (color.has(cell) || (state.cands[cell]! & m) === 0) continue;
@@ -1136,12 +1533,26 @@ function findSimpleColoring(state: SolverBoardState): SolveStep | null {
           name: 'Simple Coloring (Trap)',
           tier: 'diabolical',
           score: 320,
+          nudge: `Color conjugate pairs of ${d} with two alternating colors — an uncolored cell sees both colors.`,
           description: `Color Trap on ${d}: ${formatCellList(elims.map((e) => e.cell))} see both parity groups of a conjugate chain, eliminating ${d}.`,
           focusCells: [...group0, ...group1],
           secondaryCells: elims.map((e) => e.cell),
           digit: d,
           placements: [],
           eliminations: elims,
+          visual: {
+            links: treeLinks,
+            candidateHighlights: [
+              ...group0.map((cell) => ({ cell, digit: d, role: 'colorA' as const })),
+              ...group1.map((cell) => ({ cell, digit: d, role: 'colorB' as const })),
+              ...elims.map((e) => ({ cell: e.cell, digit: d, role: 'eliminate' as const })),
+            ],
+            walkthrough: [
+              { label: '1. 2-color strong links', text: `Chain conjugate pairs of ${d} into two opposing groups: Color A (cyan) and Color B (amber).` },
+              { label: '2. Spot the Color Trap', text: `One of the two colors MUST be true everywhere. ${formatCellList(elims.map((e) => e.cell))} sees BOTH a cyan cell and an amber cell.` },
+              { label: '3. Eliminate', text: `Whichever color is true, ${formatCellList(elims.map((e) => e.cell))} loses ${d}.` },
+            ],
+          },
         };
       }
     }
@@ -1155,21 +1566,17 @@ function findXChain(state: SolverBoardState): SolveStep | null {
     const strongAdj = buildStrongGraphForDigit(state, d);
     if (strongAdj.size < 4) continue;
 
-    // Collect candidate cells for weak links
     const candCells: number[] = [];
     for (let i = 0; i < 81; i++) {
       if ((state.cands[i]! & m) !== 0) candCells.push(i);
     }
 
-    // For every start cell that has a strong link, trace alternating:
-    // (u, OFF) --strong--> (v, ON) --weak--> (w, OFF) --strong--> ...
     for (const start of strongAdj.keys()) {
-      // state key: cell * 2 + (isOn ? 1 : 0)
       const visited = new Uint8Array(162);
       const parent = new Int16Array(162).fill(-1);
       const depthArr = new Uint8Array(162);
 
-      const startKey = start * 2; // OFF
+      const startKey = start * 2;
       visited[startKey] = 1;
       const queue: number[] = [startKey];
 
@@ -1182,27 +1589,72 @@ function findXChain(state: SolverBoardState): SolveStep | null {
         const isOn = (key & 1) === 1;
 
         if (!isOn) {
-          // Follow strong links to ON
           const neighbors = strongAdj.get(u);
           if (!neighbors) continue;
           for (const v of neighbors) {
             const nextKey = v * 2 + 1;
             const nextDepth = depth + 1;
 
-            // Check implication: start != d => v == d
             if (nextDepth >= 3) {
+              const buildChainVisual = (endCell: number, elims: CellDigit[]) => {
+                const keys: number[] = [endCell * 2 + 1];
+                let cur = key;
+                while (cur !== -1) {
+                  keys.push(cur);
+                  cur = parent[cur]!;
+                }
+                keys.reverse();
+                const links: VisualLink[] = [];
+                const candHighlights: CandidateHighlight[] = [];
+                for (let idx = 0; idx < keys.length; idx++) {
+                  const k = keys[idx]!;
+                  const cell = k >> 1;
+                  const on = (k & 1) === 1;
+                  if (idx === 0 || idx === keys.length - 1) {
+                    candHighlights.push({ cell, digit: d, role: 'primary' });
+                  } else {
+                    candHighlights.push({ cell, digit: d, role: on ? 'colorA' : 'colorB' });
+                  }
+                  if (idx < keys.length - 1) {
+                    const nextC = keys[idx + 1]! >> 1;
+                    links.push({
+                      fromCell: cell,
+                      toCell: nextC,
+                      kind: on ? 'weak' : 'strong',
+                      digit: d,
+                    });
+                  }
+                }
+                for (const e of elims) {
+                  candHighlights.push({ cell: e.cell, digit: d, role: 'eliminate' });
+                }
+                return { chainCells: keys.map((k) => k >> 1), links, candHighlights };
+              };
+
               if (v === start) {
+                const { chainCells, links, candHighlights } = buildChainVisual(v, []);
+                candHighlights.push({ cell: start, digit: d, role: 'place' });
                 return {
                   technique: 'x-chain',
                   name: 'X-Chain',
                   tier: 'diabolical',
                   score: 380,
+                  nudge: `Trace an alternating strong/weak chain on digit ${d} starting from ${cellLabel(start)}.`,
                   description: `X-Chain loop on ${d} proves ${cellLabel(start)} must be ${d}.`,
                   focusCells: [start],
-                  secondaryCells: [],
+                  secondaryCells: [...new Set(chainCells)],
                   digit: d,
                   placements: [{ cell: start, digit: d }],
                   eliminations: [],
+                  visual: {
+                    links,
+                    candidateHighlights: candHighlights,
+                    walkthrough: [
+                      { label: '1. Start assumption', text: `Suppose ${cellLabel(start)} is NOT ${d}.` },
+                      { label: '2. Alternate links', text: `Following alternating solid (strong) and dashed (weak) links loops back to force ${cellLabel(start)} = ${d}!` },
+                      { label: '3. Place digit', text: `Contradiction proves ${cellLabel(start)} MUST be ${d}.` },
+                    ],
+                  },
                 };
               }
 
@@ -1214,25 +1666,28 @@ function findXChain(state: SolverBoardState): SolveStep | null {
                 }
               }
               if (elims.length > 0) {
-                // Reconstruct chain for visual focus
-                const chain: number[] = [v];
-                let cur = key;
-                while (cur !== -1) {
-                  chain.push(cur >> 1);
-                  cur = parent[cur]!;
-                }
-                chain.reverse();
+                const { chainCells, links, candHighlights } = buildChainVisual(v, elims);
                 return {
                   technique: 'x-chain',
                   name: 'X-Chain',
                   tier: 'diabolical',
                   score: 380,
+                  nudge: `Trace an alternating strong–weak–strong chain on digit ${d} starting at ${cellLabel(start)}.`,
                   description: `X-Chain on ${d} (${cellLabel(start)} → … → ${cellLabel(v)}) proves one end holds ${d}, removing ${d} from ${formatCellList(elims.map((e) => e.cell))}.`,
                   focusCells: [start, v],
-                  secondaryCells: [...new Set(chain)],
+                  secondaryCells: [...new Set(chainCells)],
                   digit: d,
                   placements: [],
                   eliminations: elims,
+                  visual: {
+                    links,
+                    candidateHighlights: candHighlights,
+                    walkthrough: [
+                      { label: '1. Spot the chain', text: `Start at ${cellLabel(start)} and alternate solid (strong) and dashed (weak) links on ${d} to ${cellLabel(v)}.` },
+                      { label: '2. Endpoint logic', text: `If ${cellLabel(start)} is NOT ${d}, the chain forces ${cellLabel(v)} = ${d}. So at least one endpoint MUST be ${d}.` },
+                      { label: '3. Eliminate', text: `Remove ${d} from every cell seeing both ${cellLabel(start)} and ${cellLabel(v)}: ${formatCellList(elims.map((e) => e.cell))}.` },
+                    ],
+                  },
                 };
               }
             }
@@ -1245,7 +1700,6 @@ function findXChain(state: SolverBoardState): SolveStep | null {
             }
           }
         } else {
-          // Follow weak links (any peer with candidate d) to OFF
           for (const v of PEERS[u]!) {
             if ((state.cands[v]! & m) === 0) continue;
             const nextKey = v * 2;
@@ -1282,8 +1736,6 @@ function findXYChain(state: SolverBoardState): SolveStep | null {
       [dB, dA],
     ] as Array<[number, number]>) {
       const targetBit = bit(targetDigit);
-      // Assume start != targetDigit => start == forcedFirst
-      // State key: cell * 10 + forcedDigit
       const visited = new Uint8Array(810);
       const parent = new Int16Array(810).fill(-1);
       const depthArr = new Uint8Array(810);
@@ -1310,18 +1762,65 @@ function findXYChain(state: SolverBoardState): SolveStep | null {
           const nextDepth = depth + 1;
 
           if (vForced === targetDigit && nextDepth >= 3) {
+            const buildXYVisual = (elims: CellDigit[]) => {
+              const keys: number[] = [nextKey];
+              let cur = key;
+              while (cur !== -1) {
+                keys.push(cur);
+                cur = parent[cur]!;
+              }
+              keys.reverse();
+              const cells = keys.map((k) => Math.floor(k / 10));
+              const links: VisualLink[] = [];
+              const candHighlights: CandidateHighlight[] = [];
+              for (let idx = 0; idx < keys.length; idx++) {
+                const c = cells[idx]!;
+                const forcedD = keys[idx]! % 10;
+                const otherD = lowestDigit(state.cands[c]! ^ bit(forcedD));
+                if (idx === 0) {
+                  candHighlights.push({ cell: c, digit: targetDigit, role: 'primary' });
+                  candHighlights.push({ cell: c, digit: forcedD, role: 'colorA' });
+                } else if (idx === keys.length - 1) {
+                  candHighlights.push({ cell: c, digit: targetDigit, role: 'primary' });
+                  candHighlights.push({ cell: c, digit: otherD, role: 'colorB' });
+                } else {
+                  candHighlights.push({ cell: c, digit: otherD, role: 'colorB' });
+                  candHighlights.push({ cell: c, digit: forcedD, role: 'colorA' });
+                }
+                if (idx < keys.length - 1) {
+                  links.push({ fromCell: c, toCell: cells[idx + 1]!, kind: 'wing', digit: forcedD });
+                }
+              }
+              for (const e of elims) {
+                candHighlights.push({ cell: e.cell, digit: targetDigit, role: 'eliminate' });
+              }
+              return { cells, links, candHighlights };
+            };
+
             if (v === start) {
+              const { cells, links, candHighlights } = buildXYVisual([]);
+              candHighlights.push({ cell: start, digit: targetDigit, role: 'place' });
               return {
                 technique: 'xy-chain',
                 name: 'XY-Chain',
                 tier: 'diabolical',
                 score: 420,
+                nudge: `Follow a loop of bivalue cells starting at ${cellLabel(start)}.`,
                 description: `XY-Chain contradiction forces ${cellLabel(start)} to be ${targetDigit}.`,
                 focusCells: [start],
-                secondaryCells: [],
+                secondaryCells: [...new Set(cells)],
                 digit: targetDigit,
                 placements: [{ cell: start, digit: targetDigit }],
                 eliminations: [],
+                visual: {
+                  links,
+                  candidateHighlights: candHighlights,
+                  walkthrough: [
+                    { label: '1. Assume false', text: `Suppose ${cellLabel(start)} ≠ ${targetDigit} (so it must be ${forcedFirst}).` },
+                    { label: '2. Domino chain', text: `Each bivalue cell flips the next along the chain until ${cellLabel(start)} is forced to be ${targetDigit}.` },
+                    { label: '3. Place digit', text: `Contradiction proves ${cellLabel(start)} = ${targetDigit}.` },
+                  ],
+                },
               };
             }
 
@@ -1333,24 +1832,28 @@ function findXYChain(state: SolverBoardState): SolveStep | null {
               }
             }
             if (elims.length > 0) {
-              const chain: number[] = [v];
-              let cur = key;
-              while (cur !== -1) {
-                chain.push(Math.floor(cur / 10));
-                cur = parent[cur]!;
-              }
-              chain.reverse();
+              const { cells, links, candHighlights } = buildXYVisual(elims);
               return {
                 technique: 'xy-chain',
                 name: 'XY-Chain',
                 tier: 'diabolical',
                 score: 420,
-                description: `XY-Chain (${chain.length} cells, ${cellLabel(start)} → … → ${cellLabel(v)}) proves one end is ${targetDigit}, removing ${targetDigit} from ${formatCellList(elims.map((e) => e.cell))}.`,
+                nudge: `Connect a chain of bivalue cells starting & ending with digit ${targetDigit} at ${cellLabel(start)}.`,
+                description: `XY-Chain (${cells.length} cells, ${cellLabel(start)} → … → ${cellLabel(v)}) proves one end is ${targetDigit}, removing ${targetDigit} from ${formatCellList(elims.map((e) => e.cell))}.`,
                 focusCells: [start, v],
-                secondaryCells: [...new Set(chain)],
+                secondaryCells: [...new Set(cells)],
                 digit: targetDigit,
                 placements: [],
                 eliminations: elims,
+                visual: {
+                  links,
+                  candidateHighlights: candHighlights,
+                  walkthrough: [
+                    { label: '1. Spot the bivalue chain', text: `Follow ${cells.length} bivalue cells from ${cellLabel(start)} to ${cellLabel(v)} — both ends contain ${targetDigit}.` },
+                    { label: '2. Trace the dominoes', text: `If ${cellLabel(start)} ≠ ${targetDigit}, it becomes ${forcedFirst}, tipping each bivalue neighbor in sequence until ${cellLabel(v)} MUST be ${targetDigit}.` },
+                    { label: '3. Eliminate', text: `At least one end holds ${targetDigit}, so remove ${targetDigit} from ${formatCellList(elims.map((e) => e.cell))}.` },
+                  ],
+                },
               };
             }
           }
@@ -1369,7 +1872,6 @@ function findXYChain(state: SolverBoardState): SolveStep | null {
 }
 
 function findMedusa3D(state: SolverBoardState): SolveStep | null {
-  // Node ID = cell * 9 + (digit - 1) in [0..728]
   const adj = new Map<number, Set<number>>();
   const addEdge = (a: number, b: number) => {
     if (!adj.has(a)) adj.set(a, new Set());
@@ -1378,7 +1880,6 @@ function findMedusa3D(state: SolverBoardState): SolveStep | null {
     adj.get(b)!.add(a);
   };
 
-  // Bivalue cell strong links
   for (let c = 0; c < 81; c++) {
     if (popcount(state.cands[c]!) === 2) {
       const [d1, d2] = maskToDigits(state.cands[c]!) as [number, number];
@@ -1386,7 +1887,6 @@ function findMedusa3D(state: SolverBoardState): SolveStep | null {
     }
   }
 
-  // Unit conjugate pair strong links
   for (let d = 1; d <= 9; d++) {
     const m = bit(d);
     for (const unit of ALL_UNITS) {
@@ -1414,6 +1914,7 @@ function findMedusa3D(state: SolverBoardState): SolveStep | null {
     const color = new Map<number, 0 | 1>();
     const group0: number[] = [start];
     const group1: number[] = [];
+    const links: VisualLink[] = [];
     color.set(start, 0);
     visited.add(start);
     const queue = [start];
@@ -1425,6 +1926,11 @@ function findMedusa3D(state: SolverBoardState): SolveStep | null {
         if (!color.has(v)) {
           color.set(v, nextC);
           visited.add(v);
+          const cu = Math.floor(u / 9);
+          const cv = Math.floor(v / 9);
+          if (cu !== cv) {
+            links.push({ fromCell: cu, toCell: cv, kind: 'strong', digit: (u % 9) + 1 });
+          }
           if (nextC === 0) group0.push(v);
           else group1.push(v);
           queue.push(v);
@@ -1434,7 +1940,6 @@ function findMedusa3D(state: SolverBoardState): SolveStep | null {
 
     if (group0.length + group1.length < 4) continue;
 
-    // Rule 1: Two same-color nodes conflict -> eliminate that entire color
     for (const [bad, good] of [
       [group0, group1],
       [group1, group0],
@@ -1449,22 +1954,34 @@ function findMedusa3D(state: SolverBoardState): SolveStep | null {
         }
       }
       if (conflict) {
-        const elims = bad.map((n) => ({ cell: Math.floor(n / 9), digit: (n % 9) + 1 }));
+        const elims = dedupeElims(bad.map((n) => ({ cell: Math.floor(n / 9), digit: (n % 9) + 1 })));
         return {
           technique: 'medusa-3d',
           name: '3D Medusa Coloring',
           tier: 'diabolical',
           score: 460,
+          nudge: `Color bivalue cells AND conjugate pairs together across multiple digits — one parity contradicts itself!`,
           description: `3D Medusa contradiction eliminates ${elims.length} candidates across the conflicting parity group.`,
           focusCells: [...new Set(elims.map((e) => e.cell))],
           secondaryCells: [...new Set(good.map((n) => Math.floor(n / 9)))],
           placements: [],
-          eliminations: dedupeElims(elims),
+          eliminations: elims,
+          visual: {
+            links: links.slice(0, 18),
+            candidateHighlights: [
+              ...good.map((n) => ({ cell: Math.floor(n / 9), digit: (n % 9) + 1, role: 'colorA' as const })),
+              ...elims.map((e) => ({ cell: e.cell, digit: e.digit, role: 'eliminate' as const })),
+            ],
+            walkthrough: [
+              { label: '1. Multi-digit 2-coloring', text: `Color strong links across BOTH bivalue cells and conjugate pairs into two opposite truth sets (cyan vs. amber).` },
+              { label: '2. Contradiction', text: `Two candidates of the same color conflict in a cell or house, making that entire parity impossible.` },
+              { label: '3. Wipe the false set', text: `Eliminate all ${elims.length} candidates belonging to the broken color parity.` },
+            ],
+          },
         };
       }
     }
 
-    // Rule 2 & 3: Uncolored candidate sees both color 0 and color 1 (via cell or peer)
     const trapElims: CellDigit[] = [];
     for (let c = 0; c < 81; c++) {
       if (state.board[c] !== 0) continue;
@@ -1479,20 +1996,34 @@ function findMedusa3D(state: SolverBoardState): SolveStep | null {
       }
     }
     if (trapElims.length > 0) {
+      const deduped = dedupeElims(trapElims);
       return {
         technique: 'medusa-3d',
         name: '3D Medusa Coloring',
         tier: 'diabolical',
         score: 460,
-        description: `3D Medusa coloring eliminates candidates in ${formatCellList([...new Set(trapElims.map((e) => e.cell))])} that see both parities.`,
-        focusCells: [...new Set(trapElims.map((e) => e.cell))],
+        nudge: `Color bivalue cells & conjugate pairs together — an uncolored candidate sees both color parities.`,
+        description: `3D Medusa coloring eliminates candidates in ${formatCellList([...new Set(deduped.map((e) => e.cell))])} that see both parities.`,
+        focusCells: [...new Set(deduped.map((e) => e.cell))],
         secondaryCells: [...new Set([...group0, ...group1].map((n) => Math.floor(n / 9)))],
         placements: [],
-        eliminations: dedupeElims(trapElims),
+        eliminations: deduped,
+        visual: {
+          links: links.slice(0, 18),
+          candidateHighlights: [
+            ...group0.map((n) => ({ cell: Math.floor(n / 9), digit: (n % 9) + 1, role: 'colorA' as const })),
+            ...group1.map((n) => ({ cell: Math.floor(n / 9), digit: (n % 9) + 1, role: 'colorB' as const })),
+            ...deduped.map((e) => ({ cell: e.cell, digit: e.digit, role: 'eliminate' as const })),
+          ],
+          walkthrough: [
+            { label: '1. Multi-digit 2-coloring', text: `Link bivalue cells and conjugate pairs into two mutually exclusive truth groups: cyan vs. amber.` },
+            { label: '2. Spot the trap', text: `Candidates in ${formatCellList([...new Set(deduped.map((e) => e.cell))])} conflict with BOTH a cyan candidate and an amber candidate.` },
+            { label: '3. Eliminate', text: `Whichever color set is true, those trapped candidates cannot survive.` },
+          ],
+        },
       };
     }
 
-    // Rule 4: Empty cell where ALL candidates conflict with color k -> color k is false
     for (const [bad, good] of [
       [group0, group1],
       [group1, group0],
@@ -1506,17 +2037,30 @@ function findMedusa3D(state: SolverBoardState): SolveStep | null {
           return !bad.includes(node) && bad.some((n) => nodesConflict(node, n));
         });
         if (allBlocked) {
-          const elims = bad.map((n) => ({ cell: Math.floor(n / 9), digit: (n % 9) + 1 }));
+          const elims = dedupeElims(bad.map((n) => ({ cell: Math.floor(n / 9), digit: (n % 9) + 1 })));
           return {
             technique: 'medusa-3d',
             name: '3D Medusa Coloring',
             tier: 'diabolical',
             score: 460,
+            nudge: `In a 3D Medusa cluster, one color parity leaves ${cellLabel(c)} with zero valid candidates!`,
             description: `3D Medusa: one parity empties ${cellLabel(c)}, eliminating ${elims.length} candidates from that parity.`,
             focusCells: [c, ...new Set(elims.map((e) => e.cell))].slice(0, 6),
             secondaryCells: [...new Set(good.map((n) => Math.floor(n / 9)))],
             placements: [],
-            eliminations: dedupeElims(elims),
+            eliminations: elims,
+            visual: {
+              links: links.slice(0, 18),
+              candidateHighlights: [
+                ...good.map((n) => ({ cell: Math.floor(n / 9), digit: (n % 9) + 1, role: 'colorA' as const })),
+                ...elims.map((e) => ({ cell: e.cell, digit: e.digit, role: 'eliminate' as const })),
+              ],
+              walkthrough: [
+                { label: '1. Multi-digit 2-coloring', text: `Two opposing truth clusters (cyan vs. amber) span strong links across multiple digits.` },
+                { label: '2. Emptied cell', text: `Every candidate in ${cellLabel(c)} sees the same color group — so that color would leave ${cellLabel(c)} impossible to fill!` },
+                { label: '3. Wipe the false set', text: `Eliminate all ${elims.length} candidates in that false parity.` },
+              ],
+            },
           };
         }
       }
@@ -1570,7 +2114,6 @@ function propagateAssumption(
     changed = false;
     guard++;
 
-    // Naked singles
     for (let i = 0; i < 81; i++) {
       if (board[i] === 0) {
         const m = cands[i]!;
@@ -1582,7 +2125,6 @@ function propagateAssumption(
       }
     }
 
-    // Hidden singles + unit contradiction check
     for (const unit of ALL_UNITS) {
       let placedMask = 0;
       for (const c of unit.cells) {
@@ -1608,7 +2150,6 @@ function propagateAssumption(
       }
     }
 
-    // Pointing locked candidates (fast boost for forcing chains)
     if (!changed) {
       for (let b = 0; b < 9; b++) {
         for (let d = 1; d <= 9; d++) {
@@ -1656,7 +2197,6 @@ function propagateAssumption(
 }
 
 function findForcingChain(state: SolverBoardState): SolveStep | null {
-  // Prioritize bivalue cells first, then trivalue cells
   const cellsBySize: number[] = [];
   for (let sz = 2; sz <= 3; sz++) {
     for (let i = 0; i < 81; i++) {
@@ -1678,18 +2218,29 @@ function findForcingChain(state: SolverBoardState): SolveStep | null {
           name: 'Forcing Chain (Contradiction)',
           tier: 'inhuman',
           score: 600,
+          nudge: `Test what happens if ${cellLabel(cell)} = ${d} using singles & intersections.`,
           description: `Assuming ${cellLabel(cell)} = ${d} forces a contradiction via singles and intersections, eliminating ${d} from ${cellLabel(cell)}.`,
           focusCells: [cell],
           secondaryCells: [],
           digit: d,
           placements: [],
           eliminations: [{ cell, digit: d }],
+          visual: {
+            candidateHighlights: [
+              { cell, digit: d, role: 'eliminate' },
+              ...digits.filter((x) => x !== d).map((x) => ({ cell, digit: x, role: 'primary' as const })),
+            ],
+            walkthrough: [
+              { label: '1. Pick a hypothesis', text: `Try placing ${d} into ${cellLabel(cell)} and follow all forced singles & pointing pairs.` },
+              { label: '2. Hit a brick wall', text: `That chain quickly empties a cell or leaves a house with no valid spot for a digit — a logical contradiction!` },
+              { label: '3. Eliminate', text: `Therefore ${cellLabel(cell)} can NEVER be ${d}.` },
+            ],
+          },
         };
       }
       branches.push({ digit: d, res });
     }
 
-    // Check for any cell forced to the EXACT same digit in every branch
     for (let target = 0; target < 81; target++) {
       if (state.board[target] !== 0) continue;
       const d0 = branches[0]!.res.board[target]!;
@@ -1699,17 +2250,29 @@ function findForcingChain(state: SolverBoardState): SolveStep | null {
           name: 'Cell Forcing Chain',
           tier: 'inhuman',
           score: 620,
+          nudge: `Trace every candidate of ${cellLabel(cell)} ({${digits.join(',')}}) — they all converge on the same placement.`,
           description: `Every candidate of ${cellLabel(cell)} (${digits.join(',')}) forces ${cellLabel(target)} = ${d0}.`,
           focusCells: [target, cell],
           secondaryCells: [],
           digit: d0,
           placements: [{ cell: target, digit: d0 }],
           eliminations: [],
+          visual: {
+            links: [{ fromCell: cell, toCell: target, kind: 'wing', digit: d0 }],
+            candidateHighlights: [
+              ...digits.map((d) => ({ cell, digit: d, role: 'secondary' as const })),
+              { cell: target, digit: d0, role: 'place' },
+            ],
+            walkthrough: [
+              { label: '1. Split on one cell', text: `${cellLabel(cell)} can only be ${digits.join(' or ')}.` },
+              { label: '2. All roads lead to Rome', text: `Propagating singles from EACH choice in ${cellLabel(cell)} independently forces ${cellLabel(target)} = ${d0}.` },
+              { label: '3. Place forced digit', text: `No matter what ${cellLabel(cell)} is, ${cellLabel(target)} MUST be ${d0}.` },
+            ],
+          },
         };
       }
     }
 
-    // Check for any candidate eliminated in every branch
     const commonElims: CellDigit[] = [];
     for (let target = 0; target < 81; target++) {
       if (state.board[target] !== 0 || target === cell) continue;
@@ -1730,21 +2293,34 @@ function findForcingChain(state: SolverBoardState): SolveStep | null {
       }
     }
     if (commonElims.length > 0) {
+      const targetCells = [...new Set(commonElims.map((e) => e.cell))];
       return {
         technique: 'forcing-chain',
         name: 'Cell Forcing Chain',
         tier: 'inhuman',
         score: 620,
-        description: `Every candidate of ${cellLabel(cell)} (${digits.join(',')}) eliminates candidates in ${formatCellList([...new Set(commonElims.map((e) => e.cell))])}.`,
-        focusCells: [cell, ...new Set(commonElims.map((e) => e.cell))].slice(0, 5),
+        nudge: `Every candidate branch of ${cellLabel(cell)} ({${digits.join(',')}}) rules out the same candidate(s).`,
+        description: `Every candidate of ${cellLabel(cell)} (${digits.join(',')}) eliminates candidates in ${formatCellList(targetCells)}.`,
+        focusCells: [cell, ...targetCells].slice(0, 5),
         secondaryCells: [],
         placements: [],
         eliminations: commonElims,
+        visual: {
+          links: targetCells.slice(0, 4).map((t) => ({ fromCell: cell, toCell: t, kind: 'wing' as const })),
+          candidateHighlights: [
+            ...digits.map((d) => ({ cell, digit: d, role: 'primary' as const })),
+            ...commonElims.map((e) => ({ cell: e.cell, digit: e.digit, role: 'eliminate' as const })),
+          ],
+          walkthrough: [
+            { label: '1. Split on ' + cellLabel(cell), text: `Branch on every possible value of ${cellLabel(cell)} ({${digits.join(',')}}).` },
+            { label: '2. Common fallout', text: `Every branch independently eliminates the highlighted candidate(s) in ${formatCellList(targetCells)}.` },
+            { label: '3. Eliminate', text: `Because every possible reality eliminates them, those candidates are provably false.` },
+          ],
+        },
       };
     }
   }
 
-  // Unit forcing chains on conjugate pairs (2-position digits in units)
   for (const unit of ALL_UNITS) {
     for (let d = 1; d <= 9; d++) {
       const m = bit(d);
@@ -1758,12 +2334,25 @@ function findForcingChain(state: SolverBoardState): SolveStep | null {
           name: 'Unit Forcing Chain',
           tier: 'inhuman',
           score: 640,
+          nudge: `In ${unit.label}, test putting ${d} in ${cellLabel(cells[0]!)} — it hits a contradiction.`,
           description: `Assuming ${cellLabel(cells[0]!)} = ${d} leads to contradiction; ${cellLabel(cells[1]!)} must be ${d}.`,
           focusCells: [cells[1]!, cells[0]!],
           secondaryCells: [],
           digit: d,
           placements: [{ cell: cells[1]!, digit: d }],
           eliminations: [],
+          visual: {
+            links: [{ fromCell: cells[0]!, toCell: cells[1]!, kind: 'strong', digit: d }],
+            candidateHighlights: [
+              { cell: cells[0]!, digit: d, role: 'eliminate' },
+              { cell: cells[1]!, digit: d, role: 'place' },
+            ],
+            walkthrough: [
+              { label: '1. Conjugate pair', text: `In ${unit.label}, ${d} can only go in ${cellLabel(cells[0]!)} or ${cellLabel(cells[1]!)}.` },
+              { label: '2. Contradiction', text: `Placing ${d} in ${cellLabel(cells[0]!)} leads to a contradiction via singles.` },
+              { label: '3. Place', text: `Therefore ${cellLabel(cells[1]!)} MUST be ${d}.` },
+            ],
+          },
         };
       }
       const r1 = propagateAssumption(state, cells[1]!, d);
@@ -1773,12 +2362,25 @@ function findForcingChain(state: SolverBoardState): SolveStep | null {
           name: 'Unit Forcing Chain',
           tier: 'inhuman',
           score: 640,
+          nudge: `In ${unit.label}, test putting ${d} in ${cellLabel(cells[1]!)} — it hits a contradiction.`,
           description: `Assuming ${cellLabel(cells[1]!)} = ${d} leads to contradiction; ${cellLabel(cells[0]!)} must be ${d}.`,
           focusCells: [cells[0]!, cells[1]!],
           secondaryCells: [],
           digit: d,
           placements: [{ cell: cells[0]!, digit: d }],
           eliminations: [],
+          visual: {
+            links: [{ fromCell: cells[1]!, toCell: cells[0]!, kind: 'strong', digit: d }],
+            candidateHighlights: [
+              { cell: cells[1]!, digit: d, role: 'eliminate' },
+              { cell: cells[0]!, digit: d, role: 'place' },
+            ],
+            walkthrough: [
+              { label: '1. Conjugate pair', text: `In ${unit.label}, ${d} can only go in ${cellLabel(cells[0]!)} or ${cellLabel(cells[1]!)}.` },
+              { label: '2. Contradiction', text: `Placing ${d} in ${cellLabel(cells[1]!)} leads to a contradiction via singles.` },
+              { label: '3. Place', text: `Therefore ${cellLabel(cells[0]!)} MUST be ${d}.` },
+            ],
+          },
         };
       }
 
@@ -1791,12 +2393,29 @@ function findForcingChain(state: SolverBoardState): SolveStep | null {
             name: 'Unit Forcing Chain',
             tier: 'inhuman',
             score: 640,
+            nudge: `Both placements of ${d} in ${unit.label} force the same value in ${cellLabel(target)}.`,
             description: `Both placements of ${d} in ${unit.label} (${cellLabel(cells[0]!)}, ${cellLabel(cells[1]!)}) force ${cellLabel(target)} = ${val}.`,
             focusCells: [target, cells[0]!, cells[1]!],
             secondaryCells: [],
             digit: val,
             placements: [{ cell: target, digit: val }],
             eliminations: [],
+            visual: {
+              links: [
+                { fromCell: cells[0]!, toCell: target, kind: 'wing', digit: d },
+                { fromCell: cells[1]!, toCell: target, kind: 'wing', digit: d },
+              ],
+              candidateHighlights: [
+                { cell: cells[0]!, digit: d, role: 'secondary' },
+                { cell: cells[1]!, digit: d, role: 'secondary' },
+                { cell: target, digit: val, role: 'place' },
+              ],
+              walkthrough: [
+                { label: '1. Split on a house pair', text: `In ${unit.label}, ${d} must go in ${cellLabel(cells[0]!)} or ${cellLabel(cells[1]!)}.` },
+                { label: '2. Converging chains', text: `Both choices independently force ${cellLabel(target)} = ${val}.` },
+                { label: '3. Place', text: `${cellLabel(target)} MUST be ${val}.` },
+              ],
+            },
           };
         }
       }
@@ -1821,7 +2440,6 @@ export function findNextStep(
 ): SolveStep | null {
   const { allowForcingChains = true, assumeUnique = true } = options;
 
-  // Tier 1: Easy
   let step = findFullHouse(state);
   if (step) return step;
   step = findHiddenSingle(state);
@@ -1829,7 +2447,6 @@ export function findNextStep(
   step = findNakedSingle(state);
   if (step) return step;
 
-  // Tier 2: Medium
   step = findLockedCandidatesPointing(state);
   if (step) return step;
   step = findLockedCandidatesClaiming(state);
@@ -1839,7 +2456,6 @@ export function findNextStep(
   step = findHiddenSubset(state, 2);
   if (step) return step;
 
-  // Tier 3: Hard
   step = findNakedSubset(state, 3);
   if (step) return step;
   step = findHiddenSubset(state, 3);
@@ -1849,7 +2465,6 @@ export function findNextStep(
   step = findHiddenSubset(state, 4);
   if (step) return step;
 
-  // Tier 4: Expert
   step = findBasicFish(state, 2);
   if (step) return step;
   step = findSkyscraper(state);
@@ -1859,7 +2474,6 @@ export function findNextStep(
   step = findEmptyRectangle(state);
   if (step) return step;
 
-  // Tier 5: Extreme
   step = findXYWing(state);
   if (step) return step;
   step = findXYZWing(state);
@@ -1875,7 +2489,6 @@ export function findNextStep(
   step = findBasicFish(state, 3);
   if (step) return step;
 
-  // Tier 6: Diabolical
   step = findSimpleColoring(state);
   if (step) return step;
   step = findBasicFish(state, 4);
@@ -1887,7 +2500,6 @@ export function findNextStep(
   step = findMedusa3D(state);
   if (step) return step;
 
-  // Tier 7: Inhuman
   if (allowForcingChains) {
     step = findForcingChain(state);
     if (step) return step;
@@ -1940,7 +2552,6 @@ function estimateSE(maxScore: number, totalScore: number, unsolvedAfterAllLogic:
   else if (maxScore <= 460) base = 7.3;
   else base = 8.1;
 
-  // Small bump based on cumulative density of advanced steps
   const bonus = Math.min(0.4, Math.floor(totalScore / 1200) * 0.1);
   return Math.round((base + bonus) * 10) / 10;
 }

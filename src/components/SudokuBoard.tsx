@@ -1,6 +1,15 @@
 import { useMemo } from 'react';
-import { BOX_OF, COL_OF, ROW_OF, bit, sees } from '../engine';
+import {
+  BOX_OF,
+  COL_OF,
+  ROW_OF,
+  bit,
+  sees,
+  type CandidateHighlightRole,
+  type StepVisual,
+} from '../engine';
 import type { ActiveGame, ActiveHint, GameSettings } from '../types/game';
+import { BoardProofOverlay } from './BoardProofOverlay';
 
 interface SudokuBoardProps {
   game: ActiveGame;
@@ -50,32 +59,78 @@ export function SudokuBoard({
     return { active: foundAny, blockedRows, blockedCols, blockedBoxes };
   }, [game.values, highlightedDigit, settings.eliminationScope]);
 
-  const hintSets = useMemo(() => {
+  // Progressive visual proof data driven by activeHint.stage:
+  // Stage 1 (Nudge): no cells/links spoiled yet (except error warning)
+  // Stage 2 (Pattern): unit highlights + SVG links + non-elimination candidate highlights
+  // Stage 3 (Full Proof): includes red elimination / green placement highlights
+  const hintVisualData = useMemo(() => {
     const focus = new Set<number>();
     const secondary = new Set<number>();
-    const elimMap = new Map<number, Set<number>>();
-    if (activeHint?.step) {
-      for (const c of activeHint.step.focusCells) focus.add(c);
-      for (const c of activeHint.step.secondaryCells) secondary.add(c);
-      for (const e of activeHint.step.eliminations) {
-        if (!elimMap.has(e.cell)) elimMap.set(e.cell, new Set());
-        elimMap.get(e.cell)!.add(e.digit);
+    const candRoles = new Map<number, Map<number, CandidateHighlightRole>>();
+    const unitBase = { row: new Set<number>(), col: new Set<number>(), box: new Set<number>() };
+    const unitCover = { row: new Set<number>(), col: new Set<number>(), box: new Set<number>() };
+    let links: NonNullable<StepVisual['links']> = [];
+
+    if (!activeHint?.step) {
+      return { focus, secondary, candRoles, unitBase, unitCover, links };
+    }
+
+    const step = activeHint.step;
+    const stage = activeHint.stage;
+
+    if (activeHint.isErrorWarning) {
+      for (const c of step.focusCells) focus.add(c);
+      return { focus, secondary, candRoles, unitBase, unitCover, links };
+    }
+
+    if (stage < 2) {
+      return { focus, secondary, candRoles, unitBase, unitCover, links };
+    }
+
+    for (const c of step.focusCells) focus.add(c);
+    for (const c of step.secondaryCells) secondary.add(c);
+
+    const visual = step.visual;
+    if (visual?.unitHighlights) {
+      for (const u of visual.unitHighlights) {
+        if (u.role === 'base') unitBase[u.kind].add(u.index);
+        else unitCover[u.kind].add(u.index);
       }
     }
-    return { focus, secondary, elimMap };
+    if (visual?.links) {
+      links = visual.links;
+    }
+    if (visual?.candidateHighlights) {
+      for (const ch of visual.candidateHighlights) {
+        if (stage < 3 && (ch.role === 'eliminate' || ch.role === 'place')) {
+          continue;
+        }
+        if (!candRoles.has(ch.cell)) candRoles.set(ch.cell, new Map());
+        candRoles.get(ch.cell)!.set(ch.digit, ch.role);
+      }
+    } else if (stage >= 3) {
+      for (const e of step.eliminations) {
+        if (!candRoles.has(e.cell)) candRoles.set(e.cell, new Map());
+        candRoles.get(e.cell)!.set(e.digit, 'eliminate');
+      }
+      for (const p of step.placements) {
+        if (!candRoles.has(p.cell)) candRoles.set(p.cell, new Map());
+        candRoles.get(p.cell)!.set(p.digit, 'place');
+      }
+    }
+
+    return { focus, secondary, candRoles, unitBase, unitCover, links };
   }, [activeHint]);
 
-  // Precompute gapped hairline ticks inside each 3x3 block (matches the clean airy look!)
+  // Precompute gapped hairline ticks inside each 3x3 block
   const subGridLines = useMemo(() => {
     const segs: Array<{ x1: number; y1: number; x2: number; y2: number }> = [];
-    // Vertical inner lines at cols 1,2, 4,5, 7,8
     for (const c of [1, 2, 4, 5, 7, 8]) {
       const x = c * 100;
       for (let r = 0; r < 9; r++) {
         segs.push({ x1: x, y1: r * 100 + 20, x2: x, y2: r * 100 + 80 });
       }
     }
-    // Horizontal inner lines at rows 1,2, 4,5, 7,8
     for (const r of [1, 2, 4, 5, 7, 8]) {
       const y = r * 100;
       for (let c = 0; c < 9; c++) {
@@ -86,10 +141,11 @@ export function SudokuBoard({
   }, []);
 
   const depth = settings.eliminationDepth;
+  const showingProofOverlay = activeHint !== null && activeHint.stage >= 2 && !activeHint.isErrorWarning;
 
   return (
     <div
-      className={`board-shell ${eliminationInfo.active ? 'board-shell--eliminating' : ''}`}
+      className={`board-shell ${eliminationInfo.active && !showingProofOverlay ? 'board-shell--eliminating' : ''}`}
       data-elim-depth={depth}
     >
       <div
@@ -105,17 +161,28 @@ export function SudokuBoard({
           const isSelected = selectedCell === idx;
           const isMatch = highlightedDigit !== null && val === highlightedDigit;
           const isConflict = conflictCells.has(idx);
-          const isHintFocus = hintSets.focus.has(idx);
-          const isHintSecondary = !isHintFocus && hintSets.secondary.has(idx);
+          const isHintFocus = hintVisualData.focus.has(idx);
+          const isHintSecondary = !isHintFocus && hintVisualData.secondary.has(idx);
+          const inUnitBase =
+            hintVisualData.unitBase.row.has(r) ||
+            hintVisualData.unitBase.col.has(c) ||
+            hintVisualData.unitBase.box.has(b);
+          const inUnitCover =
+            !inUnitBase &&
+            (hintVisualData.unitCover.row.has(r) ||
+              hintVisualData.unitCover.col.has(c) ||
+              hintVisualData.unitCover.box.has(b));
+
           const isPeerOfSelected =
             selectedCell !== null &&
             !isSelected &&
             !eliminationInfo.active &&
+            !showingProofOverlay &&
             sees(selectedCell, idx);
 
-          // Elimination state for this cell (continuous dark bands right through matching digits)
+          // Elimination shading (paused cleanly while viewing a multi-cell visual proof diagram)
           let elimClass = '';
-          if (eliminationInfo.active) {
+          if (eliminationInfo.active && !showingProofOverlay) {
             const inBlockedRow = eliminationInfo.blockedRows[r] === 1;
             const inBlockedCol = eliminationInfo.blockedCols[c] === 1;
             const inBlockedBox =
@@ -134,17 +201,28 @@ export function SudokuBoard({
           }
 
           const dimOtherDigit =
+            !showingProofOverlay &&
             settings.dimOtherDigits &&
             highlightedDigit !== null &&
             val !== 0 &&
             val !== highlightedDigit;
 
-          const noteMask = game.notes[idx]!;
-          const elimDigitsForCell = hintSets.elimMap.get(idx);
+          const playerNoteMask = game.notes[idx]!;
+          const roleMap = hintVisualData.candRoles.get(idx);
+
+          // If showing a visual hint proof on a cell with no manual notes, render the proof's candidates
+          let effectiveNoteMask = playerNoteMask;
+          if (val === 0 && roleMap && roleMap.size > 0) {
+            for (const d of roleMap.keys()) {
+              effectiveNoteMask |= bit(d);
+            }
+          }
 
           const classes = [
             'cell',
             elimClass,
+            inUnitBase ? 'cell--unit-base' : '',
+            inUnitCover ? 'cell--unit-cover' : '',
             isSelected && !isMatch ? 'cell--selected' : '',
             isSelected && isMatch ? 'cell--selected-match' : '',
             isPeerOfSelected ? 'cell--peer' : '',
@@ -179,22 +257,23 @@ export function SudokuBoard({
                 >
                   {val}
                 </span>
-              ) : noteMask !== 0 ? (
+              ) : effectiveNoteMask !== 0 ? (
                 <span className="notes-grid" aria-hidden="true">
                   {NOTE_DIGITS.map((d) => {
-                    const present = (noteMask & bit(d)) !== 0;
+                    const present = (effectiveNoteMask & bit(d)) !== 0;
+                    const role = present ? roleMap?.get(d) : undefined;
                     const noteMatch =
                       present &&
+                      !role &&
                       settings.highlightMatchingNotes &&
                       highlightedDigit === d;
-                    const noteElim = present && elimDigitsForCell?.has(d);
                     return (
                       <span
                         key={d}
                         className={[
                           'note-digit',
                           noteMatch ? 'note-digit--match' : '',
-                          noteElim ? 'note-digit--elim' : '',
+                          role ? `note-digit--role-${role}` : '',
                         ]
                           .filter(Boolean)
                           .join(' ')}
@@ -228,6 +307,11 @@ export function SudokuBoard({
             <line x1="0" y1="600" x2="900" y2="600" />
           </g>
         </svg>
+
+        {/* Visual proof connector links (strong/weak/wing/fish) when Hint Stage >= 2 */}
+        {showingProofOverlay && hintVisualData.links.length > 0 && (
+          <BoardProofOverlay links={hintVisualData.links} snapToDigit />
+        )}
       </div>
 
       {paused && (

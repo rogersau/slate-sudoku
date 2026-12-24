@@ -26,8 +26,12 @@ Instead of faking difficulty by counting empty cells, Slate Sudoku includes a fu
 
 Upper-tier boards combine a verified puzzle bank with random symmetry-preserving **Sudoku isomorphisms** (digit relabeling, band/stack/row/column permutations, and transposition)—guaranteeing instant 0 ms startup and >1.2 trillion distinct visual grids per seed while strictly preserving uniqueness and logical tier.
 
-### 3. Smart Step-by-Step Logical Hints
-Tap the lightbulb to inspect the exact next human deduction on your current board (with highlighted pattern cells and an explanation of the technique), then tap **Apply**—or dismiss and solve it yourself.
+### 3. Interactive Technique Academy & Visual Proof Coach
+Master advanced Sudoku strategies directly inside the app—20 interactive lessons from **Pointing Pairs** and **X-Wing** up through **Skyscraper, 2-String Kite, Empty Rectangle, XY/XYZ/W-Wings, Swordfish, Unique Rectangles, Simple Coloring, X-Chains, XY-Chains, 3D Medusa, and Forcing Chains**:
+- **Visual Walkthroughs**: Step through `1. Spot It → 2. Logic → 3. Result` on real verified boards with SVG strong/weak/wing connector links, unit highlights, and color-coded parity pips, plus a **Before / After** toggle.
+- **Hands-On Practice Drills**: Every lesson deals freshly rotated/relabeled isomorphic snapshots where you spot and eliminate the target candidates yourself—using Slate Sudoku's elimination shading—tracking mastery across all 20 techniques.
+- **Play Full Puzzle**: Launch a full 9×9 game guaranteed to require the technique you just studied.
+- **Progressive 3-Stage In-Game Hints**: Tap 💡 for a spoiler-free **Nudge** (Stage 1) → **Visual Pattern & Links** (Stage 2) → **Full Proof & Apply** (Stage 3), with a `Learn ↗` shortcut straight into that technique's lesson.
 
 ### 4. Thoughtful Minimalist Play
 - Floating borderless 9×9 grid with crisp 3×3 dividers and gapped inner hairlines
